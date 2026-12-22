@@ -66,7 +66,7 @@ class MediaOrganizerController:
         else:
             self.batch_db = BatchResultsDB()
 
-        files = scan_media_files(source, formats=formats)
+        files = scan_media_files(source, formats=formats, cancel_flag=lambda: self.cancel_flag)
         total = len(files)
         emit(Scanned(total))
 
@@ -81,7 +81,6 @@ class MediaOrganizerController:
 
         counts = Counter()
         completed = 0
-        cancelled_logged = False
         start_time = time.time()
 
         def organize_one(file_path, metadata_by_path):
@@ -138,14 +137,15 @@ class MediaOrganizerController:
             # once per outer chunk, its own internal view is always "chunk 1
             # of 1" -- meaningless for a UI showing progress across the whole
             # batch. Compute that from this loop's own position instead.
-            metadata_by_path = extract_metadata_batch(chunk, chunk_size=chunk_size)
+            metadata_by_path = extract_metadata_batch(
+                chunk, chunk_size=chunk_size, cancel_flag=lambda: self.cancel_flag)
+            if self.cancel_flag:
+                break
             files_extracted += len(chunk)
             emit(ExtractionProgress(
                 chunks_done=chunk_index + 1, chunks_total=len(chunks),
                 files_done=files_extracted, files_total=total,
             ))
-            if self.cancel_flag:
-                break
             with ThreadPoolExecutor(max_workers=max_workers) as executor:
                 futures = [executor.submit(organize_one, f, metadata_by_path) for f in chunk]
                 for future in as_completed(futures):
@@ -162,10 +162,9 @@ class MediaOrganizerController:
                     # not, so breaking early saves no wall-clock time -- it
                     # only stops us from counting results we're going to
                     # wait for anyway. Draining keeps counts[] accurate.
-                    if self.cancel_flag and not cancelled_logged:
-                        cancelled_logged = True
-                        emit(LogLine("Operation cancelled by user."))
 
+        if self.cancel_flag:
+            emit(LogLine("Operation cancelled by user."))
         emit(Finished(dict(counts), self.cancel_flag, time.time() - start_time))
 
     def cancel(self):

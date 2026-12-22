@@ -1,5 +1,4 @@
 
-import shutil
 import sys
 from pathlib import Path
 from .logger import logger
@@ -17,11 +16,9 @@ def get_exiftool_path():
     return str(exiftool_path)
 
 def check_exiftool():
-    """Check if exiftool is available (bundled or in PATH)."""
+    """Check that the bundled ExifTool, the only one the app runs, is there."""
     exiftool_path = get_exiftool_path()
     if Path(exiftool_path).exists():
         return True
-    if shutil.which('exiftool') is not None:
-        return True
-    logger.error(f"ExifTool is not installed or not found at {exiftool_path} or in PATH. Please install or bundle ExifTool to continue.")
+    logger.error(f"ExifTool not found at {exiftool_path}. Put the ExifTool folder there to continue.")
     return False

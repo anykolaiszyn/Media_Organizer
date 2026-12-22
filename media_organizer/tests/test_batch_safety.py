@@ -18,11 +18,11 @@ def test_batch_never_exceeds_the_worker_limit(monkeypatch, tmp_path):
     # scan_media_files`, so patching the scanner module would miss.
     monkeypatch.setattr(
         "media_organizer.app.ui_controller.scan_media_files",
-        lambda src, formats=None: [str(f) for f in files],
+        lambda src, formats=None, cancel_flag=None: [str(f) for f in files],
     )
     monkeypatch.setattr(
         "media_organizer.app.ui_controller.extract_metadata_batch",
-        lambda paths, chunk_size=None: {p: {} for p in paths},
+        lambda paths, chunk_size=None, cancel_flag=None: {p: {} for p in paths},
     )
 
     active = 0

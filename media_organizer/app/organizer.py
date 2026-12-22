@@ -122,11 +122,7 @@ def organize_files(files, dest_folder, metadata_by_path, operation='copy', dry_r
             continue
         else:
             dest_path = _destination_for(file_path, dest_folder, metadata, tag_order, use_earliest)
-        try:
-            outcome, final_path = place_file(file_path, dest_path, operation, dry_run)
-        except Exception as e:
-            logger.error(f"Failed to {operation} {file_path}: {e}")
-            continue
+        outcome, final_path = place_file(file_path, dest_path, operation, dry_run)
         results.append((str(file_path), outcome))
         _log_placement(file_path, final_path, operation, outcome, dry_run)
     return results

@@ -29,11 +29,11 @@ def batch(monkeypatch, tmp_path):
 
         monkeypatch.setattr(
             'media_organizer.app.ui_controller.scan_media_files',
-            lambda src, formats=None: paths,
+            lambda src, formats=None, cancel_flag=None: paths,
         )
         monkeypatch.setattr(
             'media_organizer.app.ui_controller.extract_metadata_batch',
-            lambda paths, chunk_size=None: {p: {} for p in paths},
+            lambda paths, chunk_size=None, cancel_flag=None: {p: {} for p in paths},
         )
         by_path = dict(zip(paths, outcomes))
 
@@ -257,7 +257,7 @@ def test_large_batches_extract_in_chunks_with_accurate_progress(batch, monkeypat
 
     captured_chunk_calls = []
 
-    def spying_extract(paths, chunk_size=None):
+    def spying_extract(paths, chunk_size=None, cancel_flag=None):
         captured_chunk_calls.append(len(paths))
         return {p: {} for p in paths}
 
@@ -291,7 +291,7 @@ def test_cancel_during_organize_stops_before_the_next_chunks_extraction(batch, m
     extraction_calls = []
     organize_calls = []
 
-    def spying_extract(paths, chunk_size=None, emit=None):
+    def spying_extract(paths, chunk_size=None, emit=None, cancel_flag=None):
         extraction_calls.append(len(paths))
         return {p: {} for p in paths}
 
@@ -318,6 +318,30 @@ def test_cancel_during_organize_stops_before_the_next_chunks_extraction(batch, m
     assert extraction_calls == [5], "a second chunk's extraction must not start after cancel"
     finished = [e for e in events if isinstance(e, ev.Finished)][-1]
     assert finished.cancelled is True
+
+
+def test_cancel_during_extraction_organizes_nothing_and_says_so(batch, monkeypatch):
+    source, dest = batch([Placement.WROTE] * 5)
+    controller = MediaOrganizerController()
+
+    def cancelled_extract(paths, chunk_size=None, cancel_flag=None):
+        controller.cancel()
+        assert cancel_flag()
+        return {}
+
+    monkeypatch.setattr(
+        'media_organizer.app.ui_controller.extract_metadata_batch', cancelled_extract)
+
+    events = []
+    try:
+        controller.organize_batch(
+            source, dest, 'move', False, None, False, emit=events.append)
+    finally:
+        controller.batch_db.close()
+
+    assert not [e for e in events if isinstance(e, (ev.FileDone, ev.ExtractionProgress))]
+    assert [e.text for e in events if isinstance(e, ev.LogLine)].count("Operation cancelled by user.") == 1
+    assert events[-1].cancelled is True
 
 
 def test_async_scan_publishes_found_files_and_a_total(monkeypatch, tmp_path):

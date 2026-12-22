@@ -180,3 +180,46 @@ def test_missing_config_file_leaves_defaults_and_loaded_settings_a_dict(root, tm
         assert app.use_earliest_date.get() is False
     finally:
         _destroy_children(root)
+
+
+def test_quick_scan_is_disabled_while_a_batch_runs(app, tmp_path, monkeypatch):
+    """The scan window shares the batch's cancel flag; closing it stopped the batch."""
+    monkeypatch.setattr(app, 'config_path', str(tmp_path / 'config.json'))
+    monkeypatch.setattr(app.controller, 'organize_batch', lambda *args, **kwargs: None)
+    monkeypatch.setattr(app, 'show_summary_dialog', lambda: None)
+    app.source_var.set(str(tmp_path))
+    app.dest_var.set(str(tmp_path))
+
+    app.start_organize()
+    assert str(app.preview_btn['state']) == 'disabled'
+
+    app._on_batch_finished(ev.Finished({}, False, 0.0))
+    assert str(app.preview_btn['state']) == 'normal'
+
+
+def test_metadata_viewer_highlights_group_prefixed_date_tags(app, monkeypatch):
+    monkeypatch.setattr('media_organizer.app.metadata_extractor.extract_metadata',
+                        lambda path: {'EXIF:DateTimeOriginal': '2024:01:01', 'EXIF:Make': 'Canon'})
+    app.meta_file_var.set('a.jpg')
+
+    app.view_metadata()
+
+    assert app._meta_table_data == [
+        ('EXIF:DateTimeOriginal', '2024:01:01', 'highlight'), ('EXIF:Make', 'Canon', '')]
+
+
+@pytest.mark.parametrize('dry_run, title', [(True, 'Dry Run Preview (Simulated Actions)'), (False, 'Summary')])
+def test_results_window_lists_what_happened(app, root, tmp_path, dry_run, title):
+    from media_organizer.app.batch_results_db import BatchResultsDB
+    app.controller.batch_db = BatchResultsDB(str(tmp_path / 'r.sqlite3'))
+    app.controller.batch_db.insert_result('a.jpg', 'move', 'error', {}, error='Disk full')
+    app.dry_run_var.set(dry_run)
+
+    app._on_batch_finished(ev.Finished({'error': 1}, False, 0.0))
+
+    [win] = [w for w in root.winfo_children() if isinstance(w, tk.Toplevel)]
+    text = ''.join(w.get('1.0', 'end') for f in win.winfo_children() for w in [f, *f.winfo_children()]
+                   if isinstance(w, tk.Text))
+    app.controller.batch_db.close()
+    assert win.title() == title
+    assert 'a.jpg | move | error | ERROR: Disk full' in text

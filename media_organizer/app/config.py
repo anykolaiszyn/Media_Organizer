@@ -10,3 +10,7 @@ VIDEO_FORMATS = [
     '.mpg', '.mpeg', '.m4v', '.ts', '.asf', '.vob', '.ogv', '.divx', '.rm', '.rmvb'
 ]
 SUPPORTED_FORMATS = IMAGE_FORMATS + VIDEO_FORMATS
+
+# CreationDate (iPhone, local time) comes before CreateDate, which phones store in UTC:
+# an 8pm Jan 31 clip would otherwise be filed under February.
+DEFAULT_DATE_TAGS = ['DateTimeOriginal', 'CreationDate', 'CreateDate', 'MediaCreateDate', 'TrackCreateDate']

@@ -7,10 +7,11 @@ metadata, not the file's "date modified"). It's built for anyone with a
 Downloads folder, an old phone dump, or a Google Photos/Takeout export full
 of thousands of unsorted files.
 
-It never deletes or overwrites anything. If a file with the same name
+It never overwrites anything or deletes your only copy. If a file with the same name
 already exists at the destination, Photo & Video Media Organizer checks whether it's
-actually the same file — an exact duplicate is skipped, and a genuinely
-different file is kept side-by-side. That means it's safe to run more than
+actually the same file — an exact duplicate is skipped (with **Move**, the
+spare copy leaves the source folder), and a genuinely different file is kept
+side-by-side. That means it's safe to run more than
 once on the same folders (e.g. to "top up" after adding new photos).
 
 ![Photo & Video Media Organizer main window](docs/screenshot.png)
@@ -46,8 +47,13 @@ below.
 **Where things end up if a file has no usable date:** a file with no date
 metadata at all goes into a `no_metadata` folder instead of being guessed at
 or lost; a file with a date that's present but unreadable goes into
-`unsorted`. Both sit inside your destination folder alongside the `YYYY/MM`
-folders, so nothing ever just disappears.
+`unsorted`; a damaged file that can't be read goes into `unreadable`. All
+three sit inside your destination folder alongside the `YYYY/MM` folders, so
+nothing ever just disappears.
+
+**Files that stay in the source folder:** if reading a file fails for a
+temporary reason (a time-out, for example), it is left where it is and listed
+in the summary. Run the app again to pick it up.
 
 **Why some files land in `no_metadata`:** most cameras and phones save the
 date a photo was taken directly inside the file. Screenshots, and photos
@@ -61,8 +67,8 @@ left in the file to read.
 - **File types:** a broad set of common photo formats (JPG, PNG, HEIC, most
   camera RAW formats, and more) and video formats (MP4, MOV, AVI, and more).
   You can filter to just images, just videos, or both in the app.
-- **Settings are remembered** between runs — your last-used folders, tag
-  order, and file-type filter.
+- **Settings are remembered** between runs — your last-used folders,
+  Move/Copy choice, tag order, and file-type filter.
 - **About/Help** in the app has a quick in-app reminder of all of this.
 
 ## Command-Line Use (for automation)

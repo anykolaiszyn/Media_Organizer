@@ -6,7 +6,6 @@
 
 ### Correctness / robustness
 
-- **Cancel doesn't abort in-flight ExifTool extraction.** Clicking Cancel while a chunk is mid-extraction doesn't stop that chunk — `cancel_exiftool()`'s `terminate()` makes the extraction call return normally rather than raising, so the bisection-on-failure logic can't tell "killed by user" from "genuinely failed," and ends up finishing the chunk via new, uncancelled ExifTool calls before the batch loop notices cancellation and stops. No data is lost or corrupted (the batch loop still correctly skips organizing that chunk), but cancellation is only honored *between* chunks, not within one already running. Fixing it properly means threading a cancellation signal through `extract_metadata_batch`'s bisection recursion.
 - **Configurable ExifTool timeout.** Currently fixed (chunk timeout scales with chunk size, but the base constants aren't user-configurable). Worth exposing for users with very large or very slow files.
 
 ### User experience

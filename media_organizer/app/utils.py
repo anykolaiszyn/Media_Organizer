@@ -39,7 +39,7 @@ def files_identical(a, b):
 
 
 def check_source_dest_overlap(source, dest):
-    """Raise ValueError if the destination sits strictly inside the source.
+    """Raise ValueError if the source is missing or the destination sits strictly inside it.
 
     The source is scanned recursively, so a destination nested inside it would
     be re-scanned on every later run, re-processing already-filed photos. The
@@ -49,6 +49,8 @@ def check_source_dest_overlap(source, dest):
     """
     src = Path(source).resolve()
     dst = Path(dest).resolve()
+    if not src.is_dir():
+        raise ValueError(f"Source folder not found: {src}")
     if dst != src and dst.is_relative_to(src):
         raise ValueError(
             f"Destination {dst} is inside source {src}. Every later run would "

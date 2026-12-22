@@ -66,17 +66,6 @@ class Logger:
             numeric_level = level_map.get(level.upper(), self.INFO)
         else:
             numeric_level = level
-        # Convert string level to numeric if needed
-        if isinstance(level, str):
-            level_map = {
-                'DEBUG': self.DEBUG,
-                'INFO': self.INFO,
-                'WARNING': self.WARNING,
-                'ERROR': self.ERROR
-            }
-            numeric_level = level_map.get(level.upper(), self.INFO)
-        else:
-            numeric_level = level
         
         # Skip logging if level is below threshold
         if not self.should_log(numeric_level):
@@ -86,7 +75,7 @@ class Logger:
         timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         msg = f"[{timestamp}] [{level_name}] {message}"
         
-        # Always print to console (the UI log window captures this)
+        # Always print to console
         print(msg)
         
         if self.log_file:

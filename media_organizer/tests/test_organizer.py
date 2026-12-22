@@ -170,3 +170,26 @@ def test_a_file_with_only_the_placeholder_date_goes_to_no_metadata_not_unsorted(
 
     assert (tmp_path / 'no_metadata' / 'a.jpg').exists()
     assert not (tmp_path / 'unsorted' / 'a.jpg').exists()
+
+
+def test_a_failed_placement_reports_the_real_reason(tmp_path, monkeypatch):
+    from media_organizer.app.batch_events import LogLine
+    from media_organizer.app.ui_controller import MediaOrganizerController
+
+    def disk_full(*args, **kwargs):
+        raise OSError(28, 'No space left on device')
+
+    monkeypatch.setattr('media_organizer.app.organizer.place_file', disk_full)
+    src = tmp_path / 'src'
+    src.mkdir()
+    (src / 'a.jpg').write_bytes(b'x')
+
+    events = []
+    controller = MediaOrganizerController()
+    controller.organize_batch(str(src), str(tmp_path / 'lib'), 'copy', False, None, False,
+                              emit=events.append)
+
+    [row] = controller.batch_db.fetch_results()
+    controller.batch_db.close()
+    assert row[2] == 'error' and 'No space left' in row[4]
+    assert any('No space left' in e.text for e in events if isinstance(e, LogLine))

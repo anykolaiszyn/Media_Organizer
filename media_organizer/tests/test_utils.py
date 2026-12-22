@@ -62,3 +62,11 @@ def test_write_csv_safe_handles_none_as_an_empty_cell(tmp_path):
         rows = list(csv.reader(f))
 
     assert rows[1] == ['a.jpg', '']
+
+
+def test_exiftool_check_ignores_copies_the_app_never_runs(tmp_path, monkeypatch):
+    from media_organizer.app import exiftool_check
+    monkeypatch.setattr(exiftool_check, 'get_exiftool_path', lambda: str(tmp_path / 'exiftool.exe'))
+    monkeypatch.setattr('shutil.which', lambda name: 'C:/elsewhere/exiftool.exe')
+
+    assert exiftool_check.check_exiftool() is False

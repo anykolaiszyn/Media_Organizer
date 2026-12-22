@@ -9,6 +9,7 @@ import tempfile
 import threading
 from media_organizer.app.exiftool_check import get_exiftool_path
 from media_organizer.app.batch_events import ExtractionProgress
+from media_organizer.app.config import DEFAULT_DATE_TAGS
 
 _current_chunk_process = None
 _current_chunk_process_lock = threading.Lock()
@@ -41,7 +42,7 @@ def _startupinfo():
     return info
 
 
-def _run_chunk(paths, timeout):
+def _run_chunk(paths, timeout, cancel_flag=None):
     """One ExifTool invocation over `paths`. Returns (json_text_or_None, error_dict_or_None)."""
     global _current_chunk_process
     exiftool_path = get_exiftool_path()
@@ -55,10 +56,9 @@ def _run_chunk(paths, timeout):
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.args', delete=False) as f:
         f.write('\n'.join(paths))
         argfile = f.name
-    # QuickTimeUTC: video dates are stored in UTC; convert to local time so an
-    # 8pm Jan 31 clip isn't filed under February.
-    cmd = [exiftool_path, '-api', 'QuickTimeUTC', '-charset', 'filename=utf8',
-           '-j', '-G', '-a', '-s', '-@', argfile]
+    # No -api QuickTimeUTC: Canon stores local time in the tags it converts, so
+    # it would file a 1am clip under the day before.
+    cmd = [exiftool_path, '-charset', 'filename=utf8', '-j', '-G', '-a', '-s', '-@', argfile]
     # ExifTool emits UTF-8; text=True alone decodes as the Windows ANSI codepage,
     # which crashes on bytes like 0x8D and used to abort the whole batch.
     try:
@@ -71,6 +71,8 @@ def _run_chunk(paths, timeout):
         raise
     with _current_chunk_process_lock:
         _current_chunk_process = proc
+    if cancel_flag and cancel_flag():
+        cancel_exiftool()  # Cancel landed before proc was registered, so it had nothing to kill
     try:
         stdout, stderr = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -98,16 +100,21 @@ def _run_chunk(paths, timeout):
     return stdout, None
 
 
-def _extract_chunk(paths, timeout, results):
+def _extract_chunk(paths, results, cancel_flag=None):
     """Extract `paths` as one chunk, bisecting into results on failure."""
-    stdout, error = _run_chunk(paths, timeout)
+    if cancel_flag and cancel_flag():
+        return
+    timeout = 10 + 0.5 * len(paths)  # per run, so a hung file costs less at each split
+    stdout, error = _run_chunk(paths, timeout, cancel_flag)
+    if cancel_flag and cancel_flag():
+        return  # killed by Cancel, not a failure worth bisecting
     if error is not None:
         if len(paths) == 1:
             results[paths[0]] = error
             return
         mid = len(paths) // 2
-        _extract_chunk(paths[:mid], timeout, results)
-        _extract_chunk(paths[mid:], timeout, results)
+        _extract_chunk(paths[:mid], results, cancel_flag)
+        _extract_chunk(paths[mid:], results, cancel_flag)
         return
 
     try:
@@ -120,8 +127,8 @@ def _extract_chunk(paths, timeout, results):
             }
             return
         mid = len(paths) // 2
-        _extract_chunk(paths[:mid], timeout, results)
-        _extract_chunk(paths[mid:], timeout, results)
+        _extract_chunk(paths[:mid], results, cancel_flag)
+        _extract_chunk(paths[mid:], results, cancel_flag)
         return
 
     # ExifTool always normalizes SourceFile to forward slashes, even when
@@ -151,13 +158,14 @@ def _extract_chunk(paths, timeout, results):
                           "type": "exiftool_error"}
 
 
-def extract_metadata_batch(file_paths, chunk_size=None, emit=None):
+def extract_metadata_batch(file_paths, chunk_size=None, emit=None, cancel_flag=None):
     """Extract metadata for every path in file_paths, one ExifTool call per chunk.
 
     Returns {path: metadata_dict_or_error_dict}. A chunk that fails outright
     (bad exit, timeout, unparseable JSON) is bisected until the one bad file
     is isolated as a per-file error; every other file in that chunk still
-    gets a real result.
+    gets a real result. Once cancel_flag() is true, no further ExifTool runs
+    start and unfinished files are absent from the result.
     """
     import os
     if chunk_size is None:
@@ -173,8 +181,9 @@ def extract_metadata_batch(file_paths, chunk_size=None, emit=None):
     files_done = 0
 
     for i, chunk in enumerate(chunks):
-        timeout = 10 + 0.5 * len(chunk)
-        _extract_chunk(chunk, timeout, results)
+        _extract_chunk(chunk, results, cancel_flag)
+        if cancel_flag and cancel_flag():
+            break
         files_done += len(chunk)
         if emit:
             emit(ExtractionProgress(
@@ -205,7 +214,7 @@ _ZERO_DATE_PLACEHOLDERS = {'0000:00:00 00:00:00', '0000:00:00'}
 def select_datetime(metadata, tags=None):
     """First tag in priority order that has a real value in `metadata`, or None."""
     if tags is None:
-        tags = ['DateTimeOriginal', 'CreateDate', 'MediaCreateDate']
+        tags = DEFAULT_DATE_TAGS
     for tag in tags:
         for key, value in metadata.items():
             if _key_matches_tag(key, tag) and value not in _ZERO_DATE_PLACEHOLDERS:

@@ -3,12 +3,18 @@ from .config import SUPPORTED_FORMATS
 from .utils import is_supported_file
 
 
-def scan_media_files(source_folder, formats=None):
-    """Synchronous: returns all matching files as a list (legacy)."""
+def scan_media_files(source_folder, formats=None, cancel_flag=None):
+    """Synchronous: returns all matching files as a list (those found so far if cancelled)."""
     if formats is None:
         formats = SUPPORTED_FORMATS
     source = Path(source_folder)
-    return [str(p) for p in source.rglob('*') if is_supported_file(p, formats)]
+    found = []
+    for p in source.rglob('*'):
+        if cancel_flag and cancel_flag():
+            break
+        if is_supported_file(p, formats):
+            found.append(str(p))
+    return found
 
 def scan_media_files_iter(source_folder, formats=None, progress_callback=None, cancel_flag=None):
     """Async/generator: yields files as they are found, supports progress and cancellation."""

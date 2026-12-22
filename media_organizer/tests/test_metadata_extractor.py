@@ -83,8 +83,8 @@ def test_a_healthy_chunk_takes_exactly_one_popen_call(monkeypatch, tmp_path):
     result = extract_metadata_batch(paths, chunk_size=10)
 
     assert len(FakePopen.instances) == 1
-    # Video dates are stored in UTC; without this an 8pm Jan 31 clip files under February.
-    assert ['-api', 'QuickTimeUTC'] == FakePopen.instances[0].cmd[1:3]
+    # Canon stores local time in these tags; QuickTimeUTC would shift it to the day before.
+    assert 'QuickTimeUTC' not in FakePopen.instances[0].cmd
     assert set(result.keys()) == set(paths)
     assert all("error" not in v for v in result.values())
 
@@ -305,6 +305,46 @@ def test_cancel_exiftool_terminates_the_registered_process(monkeypatch, tmp_path
     assert registered['proc'].terminated is True
 
 
+def test_cancel_mid_chunk_does_not_retry_the_killed_run(monkeypatch, tmp_path):
+    # A run killed by Cancel looks like a crash; bisecting it restarted the
+    # very work the user had just cancelled.
+    paths = [str(tmp_path / f"{i}.jpg") for i in range(8)]
+    cancelled = []
+
+    def fake_communicate(self, timeout=None):
+        cancelled.append(True)
+        cancel_exiftool()
+        self.returncode = 1
+        return "", ""
+
+    monkeypatch.setattr(FakePopen, "communicate", fake_communicate)
+    monkeypatch.setattr("media_organizer.app.metadata_extractor.subprocess.Popen", FakePopen)
+
+    result = extract_metadata_batch(paths, chunk_size=4, cancel_flag=lambda: bool(cancelled))
+
+    assert len(FakePopen.instances) == 1
+    assert result == {}
+
+
+def test_cancel_between_start_and_registration_still_kills_exiftool(monkeypatch, tmp_path):
+    # Cancel lands while Popen is starting: cancel_exiftool() has nothing to kill yet.
+    cancelled = []
+
+    class PopenCancelledWhileStarting(FakePopen):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            cancelled.append(True)
+            cancel_exiftool()
+
+    monkeypatch.setattr(FakePopen, "communicate", lambda self, timeout=None: ("", ""))
+    monkeypatch.setattr("media_organizer.app.metadata_extractor.subprocess.Popen",
+                        PopenCancelledWhileStarting)
+
+    extract_metadata_batch([str(tmp_path / "a.jpg")], cancel_flag=lambda: bool(cancelled))
+
+    assert FakePopen.instances[0].terminated is True
+
+
 def test_extract_metadata_single_file_uses_chunk_size_one(monkeypatch, tmp_path):
     path = str(tmp_path / "a.jpg")
 
@@ -396,3 +436,29 @@ def test_select_earliest_datetime_ignores_the_placeholder_among_candidates():
     }
     result = select_earliest_datetime(metadata, tags=["CreateDate", "TrackCreateDate"])
     assert result == "2020:01:01 00:00:00"
+
+
+def test_iphone_local_creation_date_beats_its_utc_create_date():
+    # 8pm on Jan 31 in New York; the UTC tags already say February.
+    iphone = {"QuickTime:CreateDate": "2024:02:01 01:00:00",
+              "QuickTime:CreationDate": "2024:01:31 20:00:00-05:00"}
+
+    assert select_datetime(iphone).startswith("2024:01:31")
+
+
+def test_a_hanging_file_waits_less_as_its_group_shrinks(monkeypatch):
+    # Reusing the full chunk's timeout at every level cost ~15 minutes per hung file.
+    waits = []
+
+    def hang_on_bad(paths, timeout, cancel_flag=None):
+        if "bad" not in paths:
+            return "[]", None
+        waits.append(timeout)
+        return None, {"error": "timed out", "type": "timeout"}
+
+    monkeypatch.setattr("media_organizer.app.metadata_extractor._run_chunk", hang_on_bad)
+
+    extract_metadata_batch(["bad"] + [f"f{i}" for i in range(199)], chunk_size=200)
+
+    assert waits[0] == 110 and waits[-1] == 10.5
+    assert sum(waits) < 300

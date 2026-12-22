@@ -10,6 +10,8 @@ class BatchResultsDB:
             db_path = os.path.join(temp_dir, f"media_organizer_batch_{os.getpid()}.sqlite3")
         self.db_path = db_path
         self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        # Throwaway file: don't wait for the disk after every result.
+        self.conn.execute("PRAGMA synchronous=OFF")
         self._init_schema()
 
     def _init_schema(self):
@@ -39,6 +41,11 @@ class BatchResultsDB:
         c = self.conn.cursor()
         c.execute("SELECT filename, action, status, metadata, error FROM results LIMIT ? OFFSET ?", (limit, offset))
         return c.fetchall()
+
+    def export_rows(self, problems_only=False):
+        """(filename, action, status, error) for every result, or only those with an error."""
+        where = " WHERE status = 'error' OR error <> ''" if problems_only else ""
+        return self.conn.execute("SELECT filename, action, status, error FROM results" + where).fetchall()
 
     def count_results(self):
         c = self.conn.cursor()

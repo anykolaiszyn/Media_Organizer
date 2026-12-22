@@ -1,8 +1,4 @@
 import os
-from media_organizer.app.exiftool_check import get_exiftool_path
-# Set EXIFTOOL_PATH to the folder, not the exe itself
-os.environ['EXIFTOOL_PATH'] = os.path.dirname(get_exiftool_path())
-
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext
 import tkinter.ttk as ttk
@@ -11,10 +7,10 @@ import queue
 import traceback
 from media_organizer.app.ui_controller import MediaOrganizerController
 from media_organizer.app.exiftool_check import check_exiftool
-from media_organizer.app.config import IMAGE_FORMATS, VIDEO_FORMATS
+from media_organizer.app.config import IMAGE_FORMATS, VIDEO_FORMATS, DEFAULT_DATE_TAGS
 from media_organizer.app.logger import logger
 from media_organizer.app import batch_events as ev
-from media_organizer.app.utils import check_source_dest_overlap
+from media_organizer.app.utils import check_source_dest_overlap, write_csv_safe
 import json
 from typing import Optional
 
@@ -30,91 +26,6 @@ class MediaOrganizerApp:
             pass
         # Optionally, wait a short time for threads/processes to exit
         self.root.after(200, self.root.destroy)
-    def show_dry_run_dialog(self):
-        """Show a paginated dialog of dry run/preview results (simulated actions)."""
-        import tkinter as tk
-        from tkinter import Toplevel, Label, Button, scrolledtext, filedialog, messagebox
-        from media_organizer.app.batch_results_db import BatchResultsDB
-        win = Toplevel(self.root)
-        win.title("Dry Run Preview (Simulated Actions)")
-        win.geometry("900x400")
-        page_size = 100
-        page_var = tk.IntVar(value=0)
-        results = []
-        db = self.controller.batch_db
-        total_results = db.count_results() if db is not None else 0
-        total_pages = max(1, (total_results + page_size - 1) // page_size)
-
-        def load_page():
-            st.config(state='normal')
-            st.delete('1.0', 'end')
-            offset = page_var.get() * page_size
-            results.clear()
-            if db is not None:
-                rows = db.fetch_results(limit=page_size, offset=offset)
-                for row in rows:
-                    filename, action, status, metadata, error = row
-                    results.append(row)
-                    line = f"{filename} | {action} | {status}"
-                    if error:
-                        line += f" | ERROR: {error}"
-                    st.insert('end', line + '\n')
-            st.config(state='disabled')
-            page_label.config(text=f"Page {page_var.get()+1} of {total_pages}")
-            prev_btn.config(state='normal' if page_var.get() > 0 else 'disabled')
-            next_btn.config(state='normal' if page_var.get() < total_pages - 1 else 'disabled')
-
-        st = scrolledtext.ScrolledText(win, width=110, height=18)
-        st.pack(padx=10, pady=5)
-
-        nav_frame = tk.Frame(win)
-        nav_frame.pack(pady=2)
-        prev_btn = Button(nav_frame, text="Previous",
-                          command=lambda: (page_var.set(max(0, page_var.get()-1)), load_page()))
-        next_btn = Button(nav_frame, text="Next",
-                          command=lambda: (page_var.set(min(total_pages - 1, page_var.get()+1)), load_page()))
-        page_label = Label(nav_frame, text="Page 1")
-        prev_btn.pack(side='left', padx=2)
-        page_label.pack(side='left', padx=2)
-        next_btn.pack(side='left', padx=2)
-
-        def export_preview():
-            file_path = filedialog.asksaveasfilename(
-                title="Export Dry Run Results",
-                defaultextension=".csv",
-                filetypes=[("CSV Files", "*.csv"), ("Text Files", "*.txt"), ("All Files", "*.*")]
-            )
-            if not file_path:
-                return
-            try:
-                db = self.controller.batch_db
-                all_rows = []
-                offset = 0
-                if db is not None:
-                    while True:
-                        rows = db.fetch_results(limit=page_size, offset=offset)
-                        if not rows:
-                            break
-                        all_rows.extend(rows)
-                        offset += page_size
-                from media_organizer.app.utils import write_csv_safe
-                write_csv_safe(
-                    file_path,
-                    ['filename', 'action', 'status', 'error'],
-                    [(filename, action, status, error)
-                     for filename, action, status, metadata, error in all_rows],
-                )
-                messagebox.showinfo("Export Complete", f"Dry run results exported to:\n{file_path}")
-            except Exception as e:
-                messagebox.showerror("Export Failed", f"Could not export dry run results:\n{e}")
-
-        btn_frame = tk.Frame(win)
-        btn_frame.pack(pady=5)
-        Button(btn_frame, text="OK", command=win.destroy).pack(side='left', padx=5)
-        Button(btn_frame, text="Export Results", command=export_preview).pack(side='left', padx=5)
-
-        load_page()
-
     def scan_files_dialog(self):
         from tkinter import Toplevel, Label, Button
         win = Toplevel(self.root)
@@ -213,14 +124,7 @@ class MediaOrganizerApp:
         ]
         # No FileCreateDate: on Windows it's when the file was copied to this drive,
         # so undated files would be filed under the copy date, not the capture date.
-        default_tag_order = [
-            "DateTimeOriginal",
-            "CreateDate",
-            "MediaCreateDate",
-            "SubSecDateTimeOriginal",
-            "TrackCreateDate"
-        ]
-        self.tag_vars = [tk.StringVar(value=tag) for tag in default_tag_order]
+        self.tag_vars = [tk.StringVar(value=tag) for tag in DEFAULT_DATE_TAGS]
         self.is_processing = False
 
         self.load_last_folders()
@@ -259,8 +163,8 @@ class MediaOrganizerApp:
 
         # --- Preview/Scan and Dry Run Buttons ---
 
-        preview_btn = tk.Button(self.org_frame, text="Quick Scan (Async)", width=18, command=self.show_scan_info)
-        preview_btn.grid(row=3, column=0, sticky='ew', pady=2)
+        self.preview_btn = tk.Button(self.org_frame, text="Quick Scan (Async)", width=18, command=self.show_scan_info)
+        self.preview_btn.grid(row=3, column=0, sticky='ew', pady=2)
         self.dry_run_cb = tk.Checkbutton(self.org_frame, text="Dry Run (Full Simulation, No File Changes)", variable=self.dry_run_var)
         self.dry_run_cb.grid(row=3, column=1, sticky='w')
 
@@ -412,11 +316,10 @@ class MediaOrganizerApp:
                 return
             if isinstance(meta, dict):
                 # Highlight important tags
-                important_tags = {"DateTimeOriginal", "CreateDate", "MediaCreateDate", "SubSecDateTimeOriginal", "TrackCreateDate", "QuickTime:CreationDate", "ModifyDate", "MetadataDate", "FileCreateDate", "FileModifyDate", "DigitalCreationDate", "DateCreated", "OriginalReleaseTime", "ContentCreateDate", "CreationDate"}
                 self._meta_table_data = []
                 for k in sorted(meta.keys()):
                     v = meta[k]
-                    tag = 'highlight' if k in important_tags else ''
+                    tag = 'highlight' if k.rsplit(':', 1)[-1] in self.date_tag_options else ''
                     self.meta_table.insert('', 'end', values=(k, v), tags=(tag,))
                     self._meta_table_data.append((k, v, tag))
                 self.meta_info_label.config(text=f"{len(meta)} metadata tags found.", fg='gray')
@@ -521,6 +424,8 @@ class MediaOrganizerApp:
         self.is_processing = True
         self.batch_cancelled = False
         self.organize_btn.config(state='disabled')
+        # Quick Scan shares the controller's cancel flag; closing it would cancel this batch.
+        self.preview_btn.config(state='disabled')
         self.cancel_btn.config(state='normal')
         self.summary = {'organized': 0, 'skipped': 0, 'errors': 0, 'cancelled': 0}
         self.event_queue = queue.Queue()
@@ -588,14 +493,13 @@ class MediaOrganizerApp:
         self.batch_cancelled = finished.cancelled
         self.is_processing = False
         self.organize_btn.config(state='normal')
+        self.preview_btn.config(state='normal')
         self.cancel_btn.config(state='disabled')
         self.current_file_var.set("")
         self.eta_var.set("")
-        self.progress_var.set(100)
-        if self.dry_run_var.get():
-            self.show_dry_run_dialog()
-        else:
-            self.show_summary_dialog()
+        if not finished.cancelled:
+            self.progress_var.set(100)
+        self.show_summary_dialog()
 
     def _append_log(self, text):
         self.log_window.config(state='normal')
@@ -606,26 +510,28 @@ class MediaOrganizerApp:
     def cancel_organize(self):
         self.controller.cancel()
         self.cancel_btn.config(state='disabled')
+        self._append_log("Cancelling... files already being moved or copied will finish first.")
         self.batch_cancelled = True
 
     def show_summary_dialog(self):
-        import tkinter as tk
-        from tkinter import Toplevel, Label, Button, scrolledtext, filedialog, messagebox
-        from media_organizer.app.batch_results_db import BatchResultsDB
+        """Paginated results of the last batch, real or dry run, with CSV export."""
+        from tkinter import Toplevel, Label, Button
+        dry_run = self.dry_run_var.get()
         msg = (f"Files organized: {self.summary['organized']}\n"
                f"Files skipped: {self.summary['skipped']}\n"
                f"Errors: {self.summary['errors']}\n"
                f"Cancelled: {self.summary['cancelled']}")
-        if hasattr(self, 'batch_cancelled') and self.batch_cancelled:
+        if dry_run:
+            msg = "Dry run: no files were changed. A real run would give:\n" + msg
+        if self.batch_cancelled:
             msg = "Batch cancelled by user!\n" + msg
         win = Toplevel(self.root)
-        win.title("Summary")
-        Label(win, text=msg, anchor='w', justify='left', fg='red' if getattr(self, 'batch_cancelled', False) else 'black').pack(padx=10, pady=5, anchor='w')
+        win.title("Dry Run Preview (Simulated Actions)" if dry_run else "Summary")
+        Label(win, text=msg, anchor='w', justify='left', fg='red' if self.batch_cancelled else 'black').pack(padx=10, pady=5, anchor='w')
 
         # Pagination controls
         page_size = 100
         page_var = tk.IntVar(value=0)
-        results = []
         db = self.controller.batch_db
         total_results = db.count_results() if db is not None else 0
         total_pages = max(1, (total_results + page_size - 1) // page_size)
@@ -633,13 +539,9 @@ class MediaOrganizerApp:
         def load_page():
             st.config(state='normal')
             st.delete('1.0', 'end')
-            offset = page_var.get() * page_size
-            results.clear()
             if db is not None:
-                rows = db.fetch_results(limit=page_size, offset=offset)
-                for row in rows:
-                    filename, action, status, metadata, error = row
-                    results.append(row)
+                for filename, action, status, _, error in db.fetch_results(
+                        limit=page_size, offset=page_var.get() * page_size):
                     line = f"{filename} | {action} | {status}"
                     if error:
                         line += f" | ERROR: {error}"
@@ -649,7 +551,7 @@ class MediaOrganizerApp:
             prev_btn.config(state='normal' if page_var.get() > 0 else 'disabled')
             next_btn.config(state='normal' if page_var.get() < total_pages - 1 else 'disabled')
 
-        st = scrolledtext.ScrolledText(win, width=90, height=15)
+        st = scrolledtext.ScrolledText(win, width=110, height=18)
         st.pack(padx=10, pady=5)
 
         nav_frame = tk.Frame(win)
@@ -663,49 +565,33 @@ class MediaOrganizerApp:
         page_label.pack(side='left', padx=2)
         next_btn.pack(side='left', padx=2)
 
-        def export_errors():
+        # A dry run exports the whole plan; a real run only what needs attention.
+        export_label = "Export Results" if dry_run else "Export Errors/Warnings"
+
+        def export():
             file_path = filedialog.asksaveasfilename(
-                title="Export Errors/Warnings",
+                title=export_label,
                 defaultextension=".csv",
                 filetypes=[("CSV Files", "*.csv"), ("Text Files", "*.txt"), ("All Files", "*.*")]
             )
             if not file_path:
                 return
             try:
-                db = self.controller.batch_db
-                all_rows = []
-                offset = 0
-                if db is not None:
-                    while True:
-                        rows = db.fetch_results(limit=page_size, offset=offset)
-                        if not rows:
-                            break
-                        all_rows.extend(rows)
-                        offset += page_size
-                from media_organizer.app.utils import write_csv_safe
                 write_csv_safe(
                     file_path,
                     ['filename', 'action', 'status', 'error'],
-                    [(filename, action, status, error)
-                     for filename, action, status, metadata, error in all_rows
-                     if error or status == 'error'],
+                    db.export_rows(problems_only=not dry_run) if db is not None else [],
                 )
-                messagebox.showinfo("Export Complete", f"Errors and warnings exported to:\n{file_path}")
+                messagebox.showinfo("Export Complete", f"Results exported to:\n{file_path}")
             except Exception as e:
-                messagebox.showerror("Export Failed", f"Could not export errors/warnings:\n{e}")
+                messagebox.showerror("Export Failed", f"Could not export results:\n{e}")
 
         btn_frame = tk.Frame(win)
         btn_frame.pack(pady=5)
         Button(btn_frame, text="OK", command=win.destroy).pack(side='left', padx=5)
-        Button(btn_frame, text="Export Errors/Warnings", command=export_errors).pack(side='left', padx=5)
+        Button(btn_frame, text=export_label, command=export).pack(side='left', padx=5)
 
         load_page()
-
-
-    # Preview functionality removed; dry run provides similar functionality
-
-
-    # Preview dialog removed; dry run provides similar functionality
 
     def show_about_dialog(self):
         from tkinter import Toplevel, Label, Button, scrolledtext
@@ -721,20 +607,19 @@ Quick Usage Tips:
 - Select a source and destination folder.
 - Choose Move or Copy.
 - Optionally adjust the metadata tag order for date extraction.
-- Use Preview to see what will be organized before starting.
+- Use Quick Scan to list the files before starting.
 - Use Dry Run to simulate without making changes.
 - Filter by file type (images/videos).
 - Progress, ETA, and logs are shown during operation.
 - Files are organized into /YYYY/MM/ subfolders by date.
-- Skipped files (missing/invalid date) are shown in the summary.
+- Files with no date go to no_metadata/, with a bad date to unsorted/,
+  and damaged files to unreadable/.
 
 Supported formats:
 - Images: {', '.join(IMAGE_FORMATS)}
 - Videos: {', '.join(VIDEO_FORMATS)}
 
-Requirements:
-- Python 3.10+
-- ExifTool (https://exiftool.org/)
+Keep the ExifTool folder next to the app; it reads the dates.
 
 For more info, see the README or project repository.
 """
@@ -746,7 +631,7 @@ For more info, see the README or project repository.
 
 # Check for ExifTool at startup
 if not check_exiftool():
-    messagebox.showerror("ExifTool Missing", "ExifTool is not installed or not found in PATH. Please install ExifTool to use this app.")
+    messagebox.showerror("ExifTool Missing", "ExifTool was not found. Keep the ExifTool folder next to the app.")
     exit(1)
 
 # Main entry point
@@ -776,13 +661,4 @@ if __name__ == "__main__":
                 temp_root.destroy()
         except Exception:
             logger.error(err)
-
-# Handle optional exiftool import
-try:
-    import exiftool
-    from media_organizer.app.exiftool_check import get_exiftool_path
-    # Note: PyExifTool uses a different API than exiftool_wrapper
-    logger.info("ExifTool library available")
-except ImportError:
-    logger.warning("exiftool library not available - some functionality may be limited")
 

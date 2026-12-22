@@ -1,22 +1,25 @@
 import argparse
+import sys
 
 from media_organizer.app.ui_controller import MediaOrganizerController
 from media_organizer.app.batch_events import LogLine, Finished
+from media_organizer.app.config import DEFAULT_DATE_TAGS
 from media_organizer.app.logger import logger
 from media_organizer.app.exiftool_check import check_exiftool
 from media_organizer.app.utils import check_source_dest_overlap
 
 def main():
+    # Redirected output uses the ANSI codepage; an unprintable file name must not stop the run.
+    sys.stdout.reconfigure(errors='replace')
     parser = argparse.ArgumentParser(description="Photo & Video Media Organizer CLI")
     parser.add_argument('--source', required=True, help='Source folder')
     parser.add_argument('--dest', required=True, help='Destination folder')
     parser.add_argument('--move', action='store_true', help='Move files instead of copying')
     parser.add_argument('--dry-run', action='store_true', help='Preview actions without making changes')
-    parser.add_argument('--tags', nargs='+', default=['DateTimeOriginal', 'CreateDate', 'MediaCreateDate'], help='Metadata tag order')
+    parser.add_argument('--tags', nargs='+', default=DEFAULT_DATE_TAGS, help='Metadata tag order')
     args = parser.parse_args()
 
     if not check_exiftool():
-        logger.error("ExifTool is not installed or not found in PATH.")
         exit(1)
 
     def emit(event):

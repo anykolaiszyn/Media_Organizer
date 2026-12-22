@@ -24,3 +24,13 @@ def test_scan_media_files_finds_supported(tmp_path):
     assert str(vid) in found
     assert str(sub_img) in found
     assert str(txt) not in found
+
+
+def test_scan_stops_when_cancelled(tmp_path):
+    for i in range(5):
+        (tmp_path / f'{i}.jpg').write_bytes(b'x')
+    checks = iter([False, False, True])
+
+    found = scan_media_files(str(tmp_path), cancel_flag=lambda: next(checks))
+
+    assert len(found) == 2
