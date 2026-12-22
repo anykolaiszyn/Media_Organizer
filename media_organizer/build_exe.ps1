@@ -14,6 +14,13 @@
 # Set output directory
 $outputDir = "build_output"
 
+# A running copy locks only the exe, so the cleanup below would still delete
+# ExifTool/ out from under it and fail every file in its current batch.
+$builtExe = Join-Path (Get-Location) "$outputDir\media_organizer.exe"
+if (Get-Process media_organizer -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $builtExe }) {
+    throw "media_organizer.exe is running from $outputDir. Close it, then run this script again."
+}
+
 
 # Remove previous build if exists, retry if locked
 function Remove-BuildOutput {

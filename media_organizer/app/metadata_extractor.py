@@ -86,7 +86,9 @@ def _run_chunk(paths, timeout):
             _current_chunk_process = None
         os.unlink(argfile)
 
-    if proc.returncode != 0:
+    # Exit 1 also means "some file failed"; the JSON then still covers every
+    # file, with an ExifTool:Error on the bad ones -- use it rather than bisect.
+    if proc.returncode != 0 and not (stdout or '').lstrip().startswith('['):
         msg = stderr.strip() if stderr else f"ExifTool exited with code {proc.returncode}"
         return None, {"error": f"ExifTool returned error: {msg}", "type": "exiftool_error"}
 
@@ -134,7 +136,10 @@ def _extract_chunk(paths, timeout, results):
 
     for p in paths:
         key = _normalize(p)
-        if key in by_source:
+        if key in by_source and "ExifTool:Error" in by_source[key]:
+            results[p] = {"error": f"ExifTool: {by_source[key]['ExifTool:Error']}",
+                          "type": "exiftool_error"}
+        elif key in by_source:
             results[p] = by_source[key]
         else:
             results[p] = {"error": "ExifTool returned no entry for this file",

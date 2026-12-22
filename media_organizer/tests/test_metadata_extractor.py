@@ -125,6 +125,42 @@ def test_non_ascii_paths_reach_exiftool_intact(monkeypatch, tmp_path):
     assert "error" not in result[path]
 
 
+def test_per_file_exiftool_error_keeps_the_chunk_and_the_reason(monkeypatch, tmp_path):
+    # ExifTool exits 1 when any file fails but still reports every file; one
+    # all-zero JPG must not cost a bisection or hide ExifTool's reason.
+    good, bad = str(tmp_path / "good.jpg"), str(tmp_path / "bad.jpg")
+
+    def fake_communicate(self, timeout=None):
+        self.returncode = 1
+        extra = {bad: {"ExifTool:Error": "Entire file is binary zeros"}}
+        return _json_for([good, bad], extra=extra), ""
+
+    monkeypatch.setattr(FakePopen, "communicate", fake_communicate)
+    monkeypatch.setattr("media_organizer.app.metadata_extractor.subprocess.Popen", FakePopen)
+
+    result = extract_metadata_batch([good, bad], chunk_size=10)
+
+    assert len(FakePopen.instances) == 1
+    assert "error" not in result[good]
+    assert "Entire file is binary zeros" in result[bad]["error"]
+
+
+def test_nonzero_exit_without_json_still_bisects(monkeypatch, tmp_path):
+    paths = [str(tmp_path / "a.jpg"), str(tmp_path / "b.jpg")]
+
+    def fake_communicate(self, timeout=None):
+        self.returncode = 1
+        return "", "boom"
+
+    monkeypatch.setattr(FakePopen, "communicate", fake_communicate)
+    monkeypatch.setattr("media_organizer.app.metadata_extractor.subprocess.Popen", FakePopen)
+
+    result = extract_metadata_batch(paths, chunk_size=10)
+
+    assert len(FakePopen.instances) == 3
+    assert all("boom" in result[p]["error"] for p in paths)
+
+
 def test_results_are_matched_by_sourcefile_not_position(monkeypatch, tmp_path):
     paths = [str(tmp_path / "a.jpg"), str(tmp_path / "b.jpg")]
 
