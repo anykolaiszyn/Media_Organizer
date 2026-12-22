@@ -145,6 +145,7 @@ def test_per_file_exiftool_error_keeps_the_chunk_and_the_reason(monkeypatch, tmp
     assert len(FakePopen.instances) == 1
     assert "error" not in result[good]
     assert "Entire file is binary zeros" in result[bad]["error"]
+    assert result[bad]["type"] == "unreadable"
 
 
 def test_nonzero_exit_without_json_still_bisects(monkeypatch, tmp_path):

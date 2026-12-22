@@ -96,11 +96,15 @@ class MediaOrganizerController:
             metadata = metadata_by_path.get(file_path, {})
             error = None
             outcome = None
-            if 'error' in metadata:
+            if 'error' in metadata and metadata.get('type') != 'unreadable':
                 status = 'error'
                 error = metadata['error']
                 emit(LogLine(f"ERROR: {file_path}: {error}"))
             else:
+                if 'error' in metadata:
+                    # Filed under unreadable/; keep the reason for the summary/export.
+                    error = metadata['error']
+                    emit(LogLine(f"UNREADABLE: {file_path}: {error}"))
                 try:
                     results = organize_files(
                         [file_path], dest, metadata_by_path, operation, dry_run=dry_run,

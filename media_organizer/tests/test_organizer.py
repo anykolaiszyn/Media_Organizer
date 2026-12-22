@@ -110,6 +110,35 @@ def test_organize_files_leaves_an_unreadable_file_where_it_is(tmp_path, operatio
     assert not (tmp_path / 'no_metadata').exists()
 
 
+def test_organize_files_files_a_damaged_file_under_unreadable(tmp_path):
+    """ExifTool itself said the file is bad (type 'unreadable'), unlike a
+    timeout: that's a fact about the file, so it gets its own folder."""
+    f1 = tmp_path / 'src' / 'a.jpg'
+    f1.parent.mkdir()
+    f1.write_bytes(b'x')
+    metadata = {str(f1): {"error": "ExifTool: Entire file is binary zeros", "type": "unreadable"}}
+
+    results = organize_files([str(f1)], tmp_path / 'lib', metadata, operation='move')
+
+    assert results == [(str(f1), Placement.WROTE)]
+    assert (tmp_path / 'lib' / 'unreadable' / 'a.jpg').exists()
+    assert not f1.exists()
+
+
+def test_batch_files_an_all_zero_file_under_unreadable_and_records_why(tmp_path):
+    from media_organizer.app.ui_controller import MediaOrganizerController
+    src = tmp_path / 'src'
+    src.mkdir()
+    (src / 'IMG_9942.JPG').write_bytes(b'\x00' * 4096)
+
+    controller = MediaOrganizerController()
+    controller.organize_batch(str(src), str(tmp_path / 'lib'), 'move', False, None, False)
+
+    assert (tmp_path / 'lib' / 'unreadable' / 'IMG_9942.JPG').exists()
+    [row] = controller.batch_db.fetch_results()
+    assert 'binary zeros' in row[4]
+
+
 def test_organize_files_extraction_failure_logs_warning(tmp_path, monkeypatch):
     """The fallback to no_metadata/ for a genuine extraction failure should not
     be silent: it must log a warning naming the file and the underlying error."""

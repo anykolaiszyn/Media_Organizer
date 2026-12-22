@@ -140,8 +140,10 @@ def _extract_chunk(paths, timeout, results):
     for p in paths:
         key = _normalize(p)
         if key in by_source and "ExifTool:Error" in by_source[key]:
+            # ExifTool read the file and judged it bad (e.g. all zeros) -- a fact
+            # about the file, unlike a timeout or crash.
             results[p] = {"error": f"ExifTool: {by_source[key]['ExifTool:Error']}",
-                          "type": "exiftool_error"}
+                          "type": "unreadable"}
         elif key in by_source:
             results[p] = by_source[key]
         else:
