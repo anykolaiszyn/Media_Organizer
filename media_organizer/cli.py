@@ -1,15 +1,9 @@
 import argparse
 
-import os
-from media_organizer.app.exiftool_check import get_exiftool_path
-os.environ['EXIFTOOL_PATH'] = get_exiftool_path()
-
-from media_organizer.app.scanner import scan_media_files
-from media_organizer.app.metadata_extractor import extract_metadata_batch
-from media_organizer.app.organizer import organize_files
+from media_organizer.app.ui_controller import MediaOrganizerController
+from media_organizer.app.batch_events import LogLine, Finished
 from media_organizer.app.logger import logger
 from media_organizer.app.exiftool_check import check_exiftool
-from media_organizer.app.config import SUPPORTED_FORMATS
 from media_organizer.app.utils import check_source_dest_overlap
 
 def main():
@@ -25,24 +19,23 @@ def main():
         logger.error("ExifTool is not installed or not found in PATH.")
         exit(1)
 
+    def emit(event):
+        if isinstance(event, LogLine):
+            logger.info(event.text)
+        elif isinstance(event, Finished):
+            logger.info(f"Done: {dict(event.counts)}")
+
     try:
         check_source_dest_overlap(args.source, args.dest)
     except ValueError as e:
         logger.error(str(e))
         exit(2)
 
-    files = scan_media_files(args.source)
-    logger.info(f"Found {len(files)} media files.")
-    metadata_by_path = extract_metadata_batch(files)
-    organize_files(
-        files,
-        args.dest,
-        metadata_by_path,
-        operation='move' if args.move else 'copy',
-        dry_run=args.dry_run,
-        tag_order=args.tags
+    # Same pipeline as the GUI: chunked extraction, unreadable files left in place.
+    MediaOrganizerController().organize_batch(
+        args.source, args.dest, 'move' if args.move else 'copy', args.dry_run,
+        args.tags, False, emit=emit,
     )
-    logger.info("Done.")
 
 if __name__ == "__main__":
     main()

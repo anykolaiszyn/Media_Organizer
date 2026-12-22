@@ -15,10 +15,6 @@
 - **"Retry Failed Files" in the summary dialog**, instead of requiring a full re-run (though re-running is now cheap and safe — see below).
 - **Batch resume** after an interrupted run. Partially covered already: since re-running is idempotent (already-organized files are recognized and skipped), a naive "just run it again" gets most of the value; a dedicated resume UI would still save the re-scan/re-extraction cost.
 
-### Extensibility
-
-- **Plugin discovery/registration.** `plugins/interface.py` declares `IMetadataExtractor`, but nothing implements or dispatches through it yet — it's a declared extension point, not a working feature.
-
 ### Platform
 
 - **Cross-platform testing.** The app and its tests currently assume Windows (hidden-window subprocess flags, `%TEMP%`-based paths, the PyInstaller build targets Windows only). Linux/macOS behavior is unverified.

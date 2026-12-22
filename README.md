@@ -125,23 +125,6 @@ python -m pytest
 python -m pytest media_organizer/tests/test_organizer.py::test_name -v
 ```
 
-### Plugin System
-
-`plugins/interface.py` declares an `IMetadataExtractor` interface for
-pluggable date-extraction strategies:
-
-```python
-from plugins.interface import IMetadataExtractor
-
-class MyExtractor(IMetadataExtractor):
-    def extract_datetime(self, file_path):
-        return "2022:01:02 12:00:00"
-```
-
-No concrete plugin currently exists, and nothing in `app/metadata_extractor.py`
-dispatches through this interface yet — it's a declared extension point, not
-a wired-up mechanism.
-
 ### Architecture
 
 See `CLAUDE.md` at the repository root for the full pipeline walkthrough

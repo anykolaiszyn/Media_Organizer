@@ -55,7 +55,10 @@ def _run_chunk(paths, timeout):
     with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.args', delete=False) as f:
         f.write('\n'.join(paths))
         argfile = f.name
-    cmd = [exiftool_path, '-charset', 'filename=utf8', '-j', '-G', '-a', '-s', '-@', argfile]
+    # QuickTimeUTC: video dates are stored in UTC; convert to local time so an
+    # 8pm Jan 31 clip isn't filed under February.
+    cmd = [exiftool_path, '-api', 'QuickTimeUTC', '-charset', 'filename=utf8',
+           '-j', '-G', '-a', '-s', '-@', argfile]
     # ExifTool emits UTF-8; text=True alone decodes as the Windows ANSI codepage,
     # which crashes on bytes like 0x8D and used to abort the whole batch.
     try:

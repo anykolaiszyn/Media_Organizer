@@ -454,6 +454,7 @@ class MediaOrganizerApp:
         data = {
             'source': self.source_var.get(),
             'dest': self.dest_var.get(),
+            'operation': self.op_var.get(),
             'tag_order': [v.get() for v in self.tag_vars],
             'use_earliest': self.use_earliest_date.get(),
             'include_images': self.include_images.get(),
@@ -473,6 +474,8 @@ class MediaOrganizerApp:
             self._loaded_settings = data
             self.source_var.set(data.get('source', ''))
             self.dest_var.set(data.get('dest', ''))
+            if data.get('operation') in ('copy', 'move'):
+                self.op_var.set(data['operation'])
             saved_tags = data.get('tag_order')
             if saved_tags and len(saved_tags) == len(self.tag_vars):
                 for var, tag in zip(self.tag_vars, saved_tags):
@@ -539,7 +542,6 @@ class MediaOrganizerApp:
                 source, dest, operation, dry_run, tag_order, use_earliest,
                 formats=formats, max_workers=max_workers,
                 emit=self.event_queue.put,
-                memory_warning_callback=self._ask_memory_warning,
             )
         except Exception as e:
             self.event_queue.put(ev.LogLine(f"[FATAL] {e}\n{traceback.format_exc()}"))
@@ -600,24 +602,6 @@ class MediaOrganizerApp:
         self.log_window.insert('end', text + '\n')
         self.log_window.config(state='disabled')
         self.log_window.see('end')
-
-    def _ask_memory_warning(self, title, message):
-        """Called from a worker thread; asks on the main thread and waits."""
-        answered = threading.Event()
-        box = {}
-
-        def ask():
-            try:
-                box['answer'] = messagebox.askyesno(
-                    title, message + "\n\nDo you want to continue with this operation?",
-                    icon='warning')
-            finally:
-                answered.set()
-
-        self.root.after(0, ask)
-        if not answered.wait(timeout=300):
-            return False
-        return box.get('answer', False)
 
     def cancel_organize(self):
         self.controller.cancel()

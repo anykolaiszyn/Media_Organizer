@@ -16,6 +16,7 @@ def test_parse_exif_date():
     assert parse_exif_date('2022:01:02 12:00:00').year == 2022
     assert parse_exif_date('2022:01:02').month == 1
     assert parse_exif_date('bad string') is None
+    assert parse_exif_date('   ') is None
 
 
 import csv

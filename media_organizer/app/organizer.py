@@ -113,6 +113,11 @@ def organize_files(files, dest_folder, metadata_by_path, operation='copy', dry_r
     results = []
     for file_path in files:
         metadata = metadata_by_path.get(str(file_path), {})
+        if 'error' in metadata:
+            # Failed extraction says nothing about the date; moving it to
+            # no_metadata/ would unsort an already-filed file on an in-place re-sort.
+            logger.warning(f"Leaving {file_path} in place, no usable metadata: {metadata['error']}")
+            continue
         dest_path = _destination_for(file_path, dest_folder, metadata, tag_order, use_earliest)
         try:
             outcome, final_path = place_file(file_path, dest_path, operation, dry_run)
@@ -126,10 +131,6 @@ def organize_files(files, dest_folder, metadata_by_path, operation='copy', dry_r
 
 def _destination_for(file_path, dest_folder, metadata, tag_order, use_earliest):
     """Where this file belongs: a dated folder, or a fallback bucket."""
-    if 'error' in metadata:
-        logger.warning(f"No usable metadata for {file_path}: {metadata['error']}")
-        return dest_folder / "no_metadata" / Path(file_path).name
-
     if use_earliest:
         date_str = select_earliest_datetime(metadata, tags=tag_order)
     else:

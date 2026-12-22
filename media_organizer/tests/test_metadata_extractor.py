@@ -83,6 +83,8 @@ def test_a_healthy_chunk_takes_exactly_one_popen_call(monkeypatch, tmp_path):
     result = extract_metadata_batch(paths, chunk_size=10)
 
     assert len(FakePopen.instances) == 1
+    # Video dates are stored in UTC; without this an 8pm Jan 31 clip files under February.
+    assert ['-api', 'QuickTimeUTC'] == FakePopen.instances[0].cmd[1:3]
     assert set(result.keys()) == set(paths)
     assert all("error" not in v for v in result.values())
 

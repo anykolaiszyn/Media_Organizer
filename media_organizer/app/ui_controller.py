@@ -8,7 +8,6 @@ from .organizer import organize_files
 from .metadata_extractor import extract_metadata_batch
 from .logger import logger
 from .batch_results_db import BatchResultsDB
-from .memory_monitor import MemoryMonitor, check_dataset_size_and_warn
 from .utils import check_source_dest_overlap
 from .batch_events import (
     Scanned, FileStarted, FileDone, LogLine, Finished,
@@ -53,8 +52,7 @@ class MediaOrganizerController:
         return max(1, requested)
 
     def organize_batch(self, source, dest, operation, dry_run, tag_order, use_earliest,
-                       formats=None, max_workers=None, emit=None,
-                       memory_warning_callback=None):
+                       formats=None, max_workers=None, emit=None):
         """Organize files concurrently, publishing progress as events.
 
         `emit` is called with batch_events objects from both this thread and
@@ -68,18 +66,9 @@ class MediaOrganizerController:
         else:
             self.batch_db = BatchResultsDB()
 
-        MemoryMonitor.log_memory_stats("Before scanning")
         files = scan_media_files(source, formats=formats)
         total = len(files)
         emit(Scanned(total))
-
-        if not check_dataset_size_and_warn(total, memory_warning_callback):
-            emit(LogLine("Operation cancelled due to dataset size concerns."))
-            emit(Finished({}, True, 0.0))
-            return
-
-        if total >= MemoryMonitor.LARGE_DATASET_WARNING:
-            MemoryMonitor.log_memory_stats(f"After scanning {total:,} files")
 
         max_workers = self._resolve_max_workers(max_workers)
         emit(LogLine(f"Using up to {max_workers} concurrent workers for batch processing."))
@@ -172,12 +161,6 @@ class MediaOrganizerController:
                     if self.cancel_flag and not cancelled_logged:
                         cancelled_logged = True
                         emit(LogLine("Operation cancelled by user."))
-
-        if total >= MemoryMonitor.LARGE_DATASET_WARNING:
-            MemoryMonitor.log_memory_stats(f"After processing {total:,} files")
-            pressure = MemoryMonitor.check_memory_pressure()
-            if pressure:
-                emit(LogLine(f"[MEMORY WARNING] {pressure}"))
 
         emit(Finished(dict(counts), self.cancel_flag, time.time() - start_time))
 

@@ -1,25 +1,20 @@
-# spec file for PyInstaller single-file build with ExifTool
+# spec file for PyInstaller single-file build
 # To use: pyinstaller media_organizer.spec
 
 block_cipher = None
-
-from PyInstaller.utils.hooks import collect_submodules
-
-
-# Add exiftool-wrapper Python package to hiddenimports
-hiddenimports = collect_submodules('app') + ['exiftool_wrapper']
 
 import os
 a_project_root = os.path.abspath('.')
 pathex = [a_project_root]
 script_path = 'media_organizer/app/main.py'
-exiftool_path = 'media_organizer/ExifTool/exiftool.exe'
 a = Analysis(
     [script_path],
     pathex=pathex,
-    binaries=[(exiftool_path, '.')],
+    # ExifTool is not bundled: build_exe.ps1 copies ExifTool/ next to the exe,
+    # which is where get_exiftool_path() looks when frozen.
+    binaries=[],
     datas=[],
-    hiddenimports=hiddenimports,
+    hiddenimports=[],
     hookspath=[],
     runtime_hooks=[],
     excludes=[],
