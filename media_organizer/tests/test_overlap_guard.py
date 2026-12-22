@@ -18,9 +18,27 @@ def test_rejects_destination_inside_source(tmp_path):
         check_source_dest_overlap(source, dest)
 
 
-def test_rejects_source_and_destination_being_the_same(tmp_path):
-    with pytest.raises(ValueError):
-        check_source_dest_overlap(tmp_path, tmp_path)
+def test_allows_source_and_destination_being_the_same(tmp_path):
+    # Re-sorting a library in place (e.g. after changing the tag order).
+    check_source_dest_overlap(tmp_path, tmp_path)
+
+
+def test_in_place_resort_moves_misfiled_and_keeps_already_filed(tmp_path):
+    from media_organizer.app.ui_controller import MediaOrganizerController
+
+    misfiled = tmp_path / 'a.jpg'
+    misfiled.write_bytes(b'no exif here')
+    filed = tmp_path / 'no_metadata' / 'b.jpg'
+    filed.parent.mkdir()
+    filed.write_bytes(b'already filed')
+
+    MediaOrganizerController().organize_batch(
+        str(tmp_path), str(tmp_path), 'move', False, None, False,
+    )
+
+    assert not misfiled.exists()
+    assert (tmp_path / 'no_metadata' / 'a.jpg').read_bytes() == b'no exif here'
+    assert filed.read_bytes() == b'already filed'
 
 
 def test_allows_source_inside_destination(tmp_path):

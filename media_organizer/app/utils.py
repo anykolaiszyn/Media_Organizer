@@ -37,17 +37,17 @@ def files_identical(a, b):
 
 
 def check_source_dest_overlap(source, dest):
-    """Raise ValueError if the destination sits inside the source.
+    """Raise ValueError if the destination sits strictly inside the source.
 
     The source is scanned recursively, so a destination nested inside it would
     be re-scanned on every later run, re-processing already-filed photos. The
-    reverse nesting (a staging folder inside the library) is harmless.
+    same folder is allowed: that's an in-place re-sort, which is the point
+    (place_file keeps files already at their destination). The reverse
+    nesting (a staging folder inside the library) is harmless too.
     """
     src = Path(source).resolve()
     dst = Path(dest).resolve()
-    if src == dst:
-        raise ValueError(f"Source and destination are the same folder: {src}")
-    if dst.is_relative_to(src):
+    if dst != src and dst.is_relative_to(src):
         raise ValueError(
             f"Destination {dst} is inside source {src}. Every later run would "
             f"re-scan its own output. Choose a destination outside the source."
