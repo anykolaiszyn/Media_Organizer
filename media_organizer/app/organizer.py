@@ -62,6 +62,9 @@ def place_file(src, dest_path, operation='copy', dry_run=False):
             try:
                 os.close(os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
             except FileExistsError:
+                # Already filed here (in-place re-sort): "identical" would delete the only copy.
+                if os.path.samefile(src, candidate):
+                    return Placement.SKIPPED_IDENTICAL, candidate
                 if files_identical(src, candidate):
                     if operation == 'move':
                         os.remove(src)

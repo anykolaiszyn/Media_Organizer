@@ -36,6 +36,23 @@ class TestFilesIdentical:
 
 
 class TestPlaceFile:
+    @pytest.mark.parametrize('operation', ['move', 'copy'])
+    def test_file_already_at_its_destination_is_kept(self, tmp_path, operation):
+        # Sorting a library in place: comparing a file to itself must not count
+        # as "identical duplicate, delete the source".
+        src = write(tmp_path / '2026' / '07' / 'IMG.jpg', b'only copy')
+        outcome, final = place_file(src, src, operation)
+        assert outcome is Placement.SKIPPED_IDENTICAL
+        assert src.read_bytes() == b'only copy'
+
+    def test_previously_renamed_file_is_kept_when_resorted_in_place(self, tmp_path):
+        other = write(tmp_path / '07' / 'IMG.jpg', b'a different photo')
+        src = write(tmp_path / '07' / 'IMG_1.jpg', b'only copy')
+        outcome, final = place_file(src, other, 'move')
+        assert outcome is Placement.SKIPPED_IDENTICAL and final == src
+        assert src.read_bytes() == b'only copy'
+        assert other.read_bytes() == b'a different photo'
+
     def test_writes_to_a_free_path(self, tmp_path):
         src = write(tmp_path / 'src' / 'IMG.jpg', b'photo')
         dest = tmp_path / 'lib' / '2022' / '01' / 'IMG.jpg'
