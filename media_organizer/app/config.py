@@ -6,7 +6,7 @@ IMAGE_FORMATS = [
     '.jxr', '.wdp', '.hdp', '.srf', '.sr2', '.svg'
 ]
 VIDEO_FORMATS = [
-    '.mp4', '.mov', '.avi', '.mkv', '.wmv', '.flv', '.webm', '.mts', '.m2ts', '.3gp', '.3g2',
+    '.mp4', '.mov', '.qt', '.avi', '.mkv', '.wmv', '.flv', '.webm', '.mts', '.m2ts', '.3gp', '.3g2',
     '.mpg', '.mpeg', '.m4v', '.ts', '.asf', '.vob', '.ogv', '.divx', '.rm', '.rmvb'
 ]
 SUPPORTED_FORMATS = IMAGE_FORMATS + VIDEO_FORMATS

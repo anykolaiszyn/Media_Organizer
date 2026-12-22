@@ -10,6 +10,7 @@ def test_ensure_dir_creates(tmp_path):
 def test_is_supported_file():
     assert is_supported_file('photo.jpg', ['.jpg'])
     assert not is_supported_file('doc.txt', ['.jpg'])
+    assert not is_supported_file('._photo.jpg', ['.jpg'])
 
 def test_parse_exif_date():
     assert parse_exif_date('2022:01:02 12:00:00').year == 2022

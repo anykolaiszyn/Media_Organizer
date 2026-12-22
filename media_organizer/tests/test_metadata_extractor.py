@@ -25,8 +25,11 @@ class FakePopen:
     """Stands in for subprocess.Popen: records the command, answers communicate()."""
     instances = []
 
-    def __init__(self, cmd, stdout=None, stderr=None, text=None, startupinfo=None):
-        self.cmd = cmd
+    def __init__(self, cmd, stdout=None, stderr=None, text=None, startupinfo=None, **kwargs):
+        # Paths arrive via a UTF-8 '-@' argfile; inline them like ExifTool does.
+        argfile = cmd[cmd.index('-@') + 1]
+        with open(argfile, encoding='utf-8') as f:
+            self.cmd = cmd + f.read().split('\n')
         self.returncode = 0
         self.terminated = False
         self.killed = False
@@ -82,6 +85,44 @@ def test_a_healthy_chunk_takes_exactly_one_popen_call(monkeypatch, tmp_path):
     assert len(FakePopen.instances) == 1
     assert set(result.keys()) == set(paths)
     assert all("error" not in v for v in result.values())
+
+
+def test_non_ascii_metadata_is_decoded_as_utf8(monkeypatch, tmp_path):
+    # Real pipes, fake ExifTool: FakePopen skips decoding, which is how a
+    # cp1252 default decode (crashing on e.g. 'č' = UTF-8 C4 8D) went unnoticed
+    # and aborted entire batches on Windows.
+    import sys
+    path = str(tmp_path / "scan.tif")
+    payload = json.dumps([{"SourceFile": path.replace('\\', '/'), "Description": "Kočka"}],
+                         ensure_ascii=False).encode("utf-8")
+    real_popen = subprocess.Popen
+
+    def popen_writing_utf8(cmd, **kwargs):
+        script = f"import sys; sys.stdout.buffer.write({payload!r})"
+        return real_popen([sys.executable, "-c", script], **kwargs)
+
+    monkeypatch.setattr("media_organizer.app.metadata_extractor.subprocess.Popen", popen_writing_utf8)
+
+    result = extract_metadata_batch([path], chunk_size=10)
+
+    assert result[path]["Description"] == "Kočka"
+
+
+def test_non_ascii_paths_reach_exiftool_intact(monkeypatch, tmp_path):
+    # On the command line Windows would turn '’' into '?' and ExifTool couldn't open the file.
+    path = str(tmp_path / "Alexander’s iPhone" / "IMG_1.heic")
+
+    def fake_communicate(self, timeout=None):
+        assert "-charset" in self.cmd and "filename=utf8" in self.cmd
+        assert path not in self.cmd[:self.cmd.index('-@')]
+        return _json_for([c for c in self.cmd if c == path]), ""
+
+    monkeypatch.setattr(FakePopen, "communicate", fake_communicate)
+    monkeypatch.setattr("media_organizer.app.metadata_extractor.subprocess.Popen", FakePopen)
+
+    result = extract_metadata_batch([path], chunk_size=10)
+
+    assert "error" not in result[path]
 
 
 def test_results_are_matched_by_sourcefile_not_position(monkeypatch, tmp_path):

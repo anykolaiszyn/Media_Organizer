@@ -211,13 +211,14 @@ class MediaOrganizerApp:
             "ContentCreateDate",
             "CreationDate"
         ]
-        # Recommended default order for CR2/JPG: DateTimeOriginal, CreateDate, MediaCreateDate, SubSecDateTimeOriginal, FileCreateDate
+        # No FileCreateDate: on Windows it's when the file was copied to this drive,
+        # so undated files would be filed under the copy date, not the capture date.
         default_tag_order = [
             "DateTimeOriginal",
             "CreateDate",
             "MediaCreateDate",
             "SubSecDateTimeOriginal",
-            "FileCreateDate"
+            "TrackCreateDate"
         ]
         self.tag_vars = [tk.StringVar(value=tag) for tag in default_tag_order]
         self.is_processing = False

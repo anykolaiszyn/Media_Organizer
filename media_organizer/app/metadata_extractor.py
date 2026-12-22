@@ -5,6 +5,7 @@ import json
 import os
 import subprocess
 import sys
+import tempfile
 import threading
 from media_organizer.app.exiftool_check import get_exiftool_path
 from media_organizer.app.batch_events import ExtractionProgress
@@ -48,11 +49,23 @@ def _run_chunk(paths, timeout):
         msg = f"ExifTool executable not found at {exiftool_path}"
         return None, {"error": msg, "type": "missing_exiftool"}
 
-    cmd = [exiftool_path, '-j', '-G', '-a', '-s'] + list(paths)
-    proc = subprocess.Popen(
-        cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-        startupinfo=_startupinfo(),
-    )
+    # Paths go through a UTF-8 argfile: on the command line Windows squeezes them
+    # into the ANSI codepage, so names like "Alexander’s iPhone" reach ExifTool
+    # as "?" and the file is never read.
+    with tempfile.NamedTemporaryFile('w', encoding='utf-8', suffix='.args', delete=False) as f:
+        f.write('\n'.join(paths))
+        argfile = f.name
+    cmd = [exiftool_path, '-charset', 'filename=utf8', '-j', '-G', '-a', '-s', '-@', argfile]
+    # ExifTool emits UTF-8; text=True alone decodes as the Windows ANSI codepage,
+    # which crashes on bytes like 0x8D and used to abort the whole batch.
+    try:
+        proc = subprocess.Popen(
+            cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            encoding='utf-8', errors='replace', startupinfo=_startupinfo(),
+        )
+    except Exception:
+        os.unlink(argfile)
+        raise
     with _current_chunk_process_lock:
         _current_chunk_process = proc
     try:
@@ -71,6 +84,7 @@ def _run_chunk(paths, timeout):
     finally:
         with _current_chunk_process_lock:
             _current_chunk_process = None
+        os.unlink(argfile)
 
     if proc.returncode != 0:
         msg = stderr.strip() if stderr else f"ExifTool exited with code {proc.returncode}"

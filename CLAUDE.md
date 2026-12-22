@@ -19,6 +19,9 @@ Docker support was explored early in the project's history and deliberately drop
 Run from the repo root (`E:\SecretProjects\Media_Organizer-1`):
 
 ```sh
+# Setup (Python 3.10+, developed against 3.13). pytest is not in requirements.txt — install it separately.
+pip install -r media_organizer/requirements.txt pytest
+
 # GUI
 python -m media_organizer.app.main
 
@@ -33,9 +36,14 @@ python run_tests.py
 # Single test
 python -m pytest media_organizer/tests/test_organizer.py::test_name -v
 
-# Build Windows EXE (PyInstaller + bundles ExifTool/ into build_output/)
-media_organizer/build_exe.ps1
+# Build Windows EXE (PyInstaller via the repo-root media_organizer.spec; wipes and
+# recreates build_output/, copies media_organizer/ExifTool/ next to the exe)
+./media_organizer/build_exe.ps1
 ```
+
+There is no linter/formatter config. Pushing a `vX.Y.Z` tag triggers `.github/workflows/release.yml` (windows-latest: run tests, build the EXE, publish a GitHub Release with the zipped `build_output/`) — tagging is an outward-facing release, so don't push tags unprompted.
+
+Design specs/plans for past major changes live in `docs/superpowers/` and known limitations / won't-fix decisions in `media_organizer/TODO.md`.
 
 Useful env vars:
 - `MEDIA_ORGANIZER_LOG_LEVEL` — `DEBUG`/`INFO`/`WARNING`/`ERROR` (default `INFO`)
@@ -45,10 +53,10 @@ Useful env vars:
 
 ## Architecture
 
-Pipeline, wired together by `app/ui_controller.py`'s `MediaOrganizerController`:
+Pipeline, wired together by `app/ui_controller.py`'s `MediaOrganizerController`. Before anything runs, `app/utils.check_source_dest_overlap` (called from the GUI, the CLI, and `organize_batch`) rejects a destination equal to or inside the source, since the recursive scan would re-ingest already-filed output; a source inside the destination is deliberately allowed.
 
 1. **`app/scanner.py`** — recursively globs the source folder for files matching `app/config.py`'s `SUPPORTED_FORMATS` (image/video extension lists — extend here for new file types).
-2. **`app/metadata_extractor.py`** — `extract_metadata_batch(files, chunk_size=None, emit=None)` shells out to the bundled `exiftool.exe` once per chunk (~200 files, `-j -G -a -s`, JSON output; matched back to input paths by the `SourceFile` field, never by list position), not once per file. A chunk that fails outright (timeout, crash, bad JSON) bisects into halves recursively until the one bad file is isolated as a per-file error dict (`{"error": ..., "type": ...}`), so one corrupt file never takes down a whole chunk. `select_datetime`/`select_earliest_datetime` are pure functions that pick a date from an already-fetched metadata dict — exact tag matching (case-insensitive, but never a substring match: requesting `CreateDate` will not silently match `MediaCreateDate`), and ExifTool's own `0000:00:00 00:00:00` "no date" placeholder is filtered out as a candidate, not treated as a real value. `extract_metadata(file_path)` is a thin single-file wrapper over the batch function, kept for the GUI's interactive Metadata Viewer tab. Cancellation reaches a real, currently-running `Popen` via a single registered handle guarded by a lock (`cancel_exiftool()`) — see the TODO.md note on its one known limitation (a chunk already mid-extraction when cancel is pressed still finishes, since a bisection retry after `terminate()` isn't itself cancelled).
+2. **`app/metadata_extractor.py`** — `extract_metadata_batch(files, chunk_size=None, emit=None)` shells out to the bundled `exiftool.exe` once per chunk (~200 files, `-j -G -a -s`, JSON output; paths passed via a UTF-8 `-@` argfile with `-charset filename=utf8` and stdout decoded as UTF-8 — the Windows ANSI codepage on either side silently breaks non-ASCII file names or crashes the batch; matched back to input paths by the `SourceFile` field, never by list position), not once per file. A chunk that fails outright (timeout, crash, bad JSON) bisects into halves recursively until the one bad file is isolated as a per-file error dict (`{"error": ..., "type": ...}`), so one corrupt file never takes down a whole chunk. `select_datetime`/`select_earliest_datetime` are pure functions that pick a date from an already-fetched metadata dict — exact tag matching (case-insensitive, but never a substring match: requesting `CreateDate` will not silently match `MediaCreateDate`), and ExifTool's own `0000:00:00 00:00:00` "no date" placeholder is filtered out as a candidate, not treated as a real value. `extract_metadata(file_path)` is a thin single-file wrapper over the batch function, kept for the GUI's interactive Metadata Viewer tab. Cancellation reaches a real, currently-running `Popen` via a single registered handle guarded by a lock (`cancel_exiftool()`) — see the TODO.md note on its one known limitation (a chunk already mid-extraction when cancel is pressed still finishes, since a bisection retry after `terminate()` isn't itself cancelled).
 3. **`app/organizer.py`** — `organize_files(files, dest_folder, metadata_by_path, ...)` takes a pre-fetched `{path: metadata}` map (never fetches metadata itself) and turns each file's date into a `dest/YYYY/MM/` path via `_destination_for`. `place_file` (the actual move/copy) claims the destination name atomically (`O_CREAT|O_EXCL`, serialized per destination directory via a lock) and compares content byte-for-byte on a name collision: an identical file is skipped (and deleted from the source on Move, since the data demonstrably survives), a genuinely different one is pushed to the next free `_1`, `_2`, ... name. Nothing is ever silently overwritten, and re-running against the same source/dest is idempotent. Files with no date (or a metadata dict carrying an `'error'` key — extraction genuinely failed) go to `no_metadata/`; a date string that fails to parse goes to `unsorted/`.
 4. **`app/ui_controller.py`** — `organize_batch` chunks `files` by `MEDIA_ORGANIZER_CHUNK_SIZE`, and for each chunk: calls `extract_metadata_batch` once, then organizes that chunk's files through a `ThreadPoolExecutor` bounded by `MEDIA_ORGANIZER_MAX_WORKERS` before moving to the next chunk. Every file's outcome is written to a per-process temp SQLite DB (`app/batch_results_db.py`, one file at `%TEMP%/media_organizer_batch_<pid>.sqlite3`, guarded by a lock since the connection is shared across worker threads) so the UI can paginate/export results without holding everything in memory; before a batch starts it consults `app/memory_monitor.py` to warn (via a caller-supplied callback) on large (10k+) or massive (50k+) file counts or high memory pressure. Progress, cancellation, and scan status are all published as typed events (`app/batch_events.py`: `Scanned`, `FileStarted`, `FileDone`, `ExtractionProgress`, `LogLine`, `Finished`, plus `Scan*` variants) through a single `emit` callable — the controller has no knowledge of Tk. The aggregation loop never breaks early on cancellation (it drains every submitted future to keep `Finished.counts` accurate — `ThreadPoolExecutor.__exit__` waits for them regardless, so breaking early only loses counts, not time) and uses a one-shot flag so the "cancelled" log line fires once, not once per remaining file.
 5. **`app/main.py`** — the GUI backs `emit` with a `queue.Queue`, drained on the Tk main thread via `root.after(100, ...)`. No worker thread touches a widget, a `tk.*Var`, or `messagebox` directly — the one exception (a blocking memory-pressure confirmation dialog) marshals the actual dialog call onto the main thread via `root.after(0, ...)` and has the worker thread block on a `threading.Event` with a 300s timeout.

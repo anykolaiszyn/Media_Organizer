@@ -55,8 +55,9 @@ def check_source_dest_overlap(source, dest):
 
 
 def is_supported_file(path, supported_formats):
-    """Check if file has a supported extension."""
-    return Path(path).suffix.lower() in supported_formats
+    """Check if file has a supported extension (ignoring macOS '._' AppleDouble sidecars)."""
+    path = Path(path)
+    return path.suffix.lower() in supported_formats and not path.name.startswith('._')
 
 def parse_exif_date(date_str):
     """Parse ExifTool date string (YYYY:MM:DD or YYYY:MM:DD HH:MM:SS)."""
