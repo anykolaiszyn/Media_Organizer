@@ -84,7 +84,7 @@ left in the file to read.
   You can filter to just images, just videos, or both in the app.
 - **Settings are remembered** between runs — your last-used folders,
   Move/Copy choice, tag order, and file-type filter.
-- **About/Help** in the app has a quick in-app reminder of all of this.
+- **The How to Use tab** in the app has these instructions too.
 
 ## Command-Line Use (for automation)
 

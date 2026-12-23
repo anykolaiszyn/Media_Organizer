@@ -19,10 +19,51 @@ from media_organizer.app.utils import (
 import json
 from typing import Optional
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.2.0"
 
 # Dark enough to read on the grey window background (contrast 4.5:1 or better).
 GREY, RED = '#595959', '#b00000'
+
+# Lines starting with "# " are shown as headings.
+HOW_TO = """\
+# Sort a folder
+1. Source Folder: pick the folder with your photos and videos. Folders inside it are included.
+2. Destination Folder: pick where the sorted folders should go. Files are sorted by the date they were taken, for example 2025\\06 for June 2025.
+3. Choose Copy (originals stay) or Move (originals leave the source folder). If unsure, use Copy.
+4. Tick Dry Run and click Organize. This shows where each file would go and changes nothing.
+5. Happy with it? Untick Dry Run and click Organize again.
+6. Read the summary at the end. It lists where every file went, and you can export the list.
+
+# Sort a folder again, in place
+Use this when files are in the wrong month, for example after you change which date to use.
+1. Pick the same folder as Source and Destination.
+2. Choose Move. Copy would leave the same file in two months.
+3. Do a Dry Run first. There is no undo.
+Files already in the right place stay there. Files with no date move to no_metadata, even if you filed them by hand.
+
+# Files that are not in a month folder
+no_metadata: the file has no date inside it. This is common for screenshots and for pictures saved from chat apps.
+unsorted: the file has a date, but it can't be understood.
+unreadable: the file is damaged.
+All three are inside the destination folder.
+
+# Files with the same name
+Nothing is ever overwritten. If the same file is already there, it is skipped; with Move, the extra copy is deleted from the source folder. If the files are different, both are kept and the new one gets _1, _2 and so on.
+
+# Before you erase the source folder
+Check the summary first. Some files can stay behind: types the app doesn't sort (such as PDFs), files that had an error, folders Windows won't open, and DVD folders.
+
+# Stopping, and long runs
+Click Cancel at any time. Files already sorted stay sorted, and you can run it again to do the rest. A large video can take minutes; the line at the bottom of the Organizer tab shows that the app is still working.
+
+# Which date to use
+The defaults suit most people. The app uses the first date in the list that the file has. To see the dates in one file, open it in the Metadata Viewer tab. Reset Dates to Defaults undoes your changes to the list.
+
+# Good to know
+A RAW photo and its JPG get the same name, and edit files (.xmp, .pp3, .aae) follow their photo.
+List Files shows what is in the source folder without sorting it.
+Keep the ExifTool folder next to the app. It reads the dates.
+"""
 
 # --- UI Setup ---
 class MediaOrganizerApp:
@@ -110,7 +151,8 @@ class MediaOrganizerApp:
         # Add menu bar with Help/About
         menubar = tk.Menu(root)
         helpmenu = tk.Menu(menubar, tearoff=0)
-        helpmenu.add_command(label="About / Help...", command=self.show_about_dialog)
+        helpmenu.add_command(label="How to Use", command=lambda: self.notebook.select(self.how_to_frame))
+        helpmenu.add_command(label="About...", command=self.show_about_dialog)
         menubar.add_cascade(label="Help", menu=helpmenu)
         root.config(menu=menubar)
         # Tk buttons only react to Space by default.
@@ -290,6 +332,22 @@ class MediaOrganizerApp:
         # Info label
         self.meta_info_label = tk.Label(meta_frame, text='Select a file and click "View Metadata" to see all available metadata.', anchor='w', fg=GREY, width=1)
         self.meta_info_label.pack(fill='x', pady=(0, 5))
+
+        # --- How to Use Tab ---
+        self.how_to_frame = tk.Frame(self.notebook, padx=10, pady=10)
+        self.notebook.add(self.how_to_frame, text="How to Use")
+        # Asks for almost no room, so the Organizer tab still decides the window size.
+        how_to = scrolledtext.ScrolledText(
+            self.how_to_frame, width=1, height=1, wrap='word', font='TkDefaultFont', padx=10, pady=5)
+        how_to.pack(fill='both', expand=True)
+        heading_font = tkfont.nametofont('TkDefaultFont').copy()
+        heading_font.configure(weight='bold')
+        how_to.heading_font = heading_font  # Tk drops a font nobody holds on to
+        how_to.tag_configure('heading', font=heading_font)
+        how_to.tag_configure('body', spacing3=3)
+        for line in HOW_TO.splitlines():
+            how_to.insert('end', line.removeprefix('# ') + '\n', 'heading' if line.startswith('# ') else 'body')
+        how_to.config(state='disabled')
 
         # Only the log may shrink: the buttons and the status line must stay visible.
         root.update_idletasks()
@@ -749,25 +807,13 @@ class MediaOrganizerApp:
     def show_about_dialog(self):
         from tkinter import Toplevel, Label, Button, scrolledtext
         win = Toplevel(self.root)
-        win.title("About / Help")
+        win.title("About")
         info = f"""
 Photo & Video Media Organizer v{APP_VERSION}
 
 A modular Python app to organize your photos and videos by date using ExifTool.
 
-Quick Usage Tips:
-- Select a source and destination folder.
-- Choose Move or Copy.
-- Optionally change which date is used; the defaults suit most people.
-- Use List Files to list the files before starting.
-- Use Dry Run to simulate without making changes.
-- Filter by file type (images/videos).
-- Progress, ETA, and logs are shown during operation.
-- Files are organized into /YYYY/MM/ subfolders by date.
-- Files with no date go to no_metadata/, with a bad date to unsorted/,
-  and damaged files to unreadable/.
-- RAW+JPG pairs and edit files (.xmp, .pp3, .aae) stay with their photo.
-- DVD folders are left whole.
+For instructions, see the How to Use tab.
 
 Supported formats:
 - Images: {', '.join(IMAGE_FORMATS)}

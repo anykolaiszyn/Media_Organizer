@@ -359,3 +359,10 @@ def test_reset_dates_and_long_paths(app):
     app._pump_batch_events()
     shown = app.current_file_var.get()
     assert len(shown) == 90 and shown.endswith('IMG_1.jpg')
+
+
+def test_help_menu_opens_the_how_to_tab(app, root):
+    menubar = root.nametowidget(root.cget('menu'))
+    menubar.nametowidget(menubar.entrycget('Help', 'menu')).invoke('How to Use')
+
+    assert app.notebook.tab('current', 'text') == 'How to Use'
