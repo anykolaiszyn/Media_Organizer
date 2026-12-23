@@ -15,7 +15,7 @@ from media_organizer.app.utils import check_source_dest_overlap, process_io_byte
 import json
 from typing import Optional
 
-APP_VERSION = "1.0.2"
+APP_VERSION = "1.0.3"
 
 # --- UI Setup ---
 class MediaOrganizerApp:
