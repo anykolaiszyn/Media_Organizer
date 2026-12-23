@@ -1,22 +1,28 @@
 import os
 import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext
+import tkinter.font as tkfont
 import tkinter.ttk as ttk
 import threading
 import time
 import queue
 import traceback
+from collections import Counter
 from media_organizer.app.ui_controller import MediaOrganizerController, describe_left_behind
 from media_organizer.app.exiftool_check import check_exiftool
 from media_organizer.app.config import IMAGE_FORMATS, VIDEO_FORMATS, DEFAULT_DATE_TAGS
 from media_organizer.app.logger import logger
 from media_organizer.app.organizer import SPECIAL_FOLDERS
 from media_organizer.app import batch_events as ev
-from media_organizer.app.utils import check_source_dest_overlap, process_io_bytes, write_csv_safe
+from media_organizer.app.utils import (
+    check_source_dest_overlap, printable, process_io_bytes, use_real_pixels, write_csv_safe)
 import json
 from typing import Optional
 
-APP_VERSION = "1.0.4"
+APP_VERSION = "1.1.0"
+
+# Dark enough to read on the grey window background (contrast 4.5:1 or better).
+GREY, RED = '#595959', '#b00000'
 
 # --- UI Setup ---
 class MediaOrganizerApp:
@@ -38,7 +44,6 @@ class MediaOrganizerApp:
         from tkinter import Toplevel, Label, Button
         win = Toplevel(self.root)
         win.title("Scanning Files")
-        win.geometry("500x300")
         progress_var = tk.DoubleVar(value=0)
         ttk.Progressbar(win, variable=progress_var, maximum=100).pack(
             fill='x', padx=10, pady=10)
@@ -46,8 +51,10 @@ class MediaOrganizerApp:
         found_label.pack(padx=10, anchor='w')
         st = scrolledtext.ScrolledText(win, width=60, height=10)
         st.pack(padx=10, pady=5, fill='both', expand=True)
+        st.config(state='disabled')  # a list to read; Tab must move on from it
         cancel_btn = Button(win, text="Cancel")
         cancel_btn.pack(pady=5)
+        cancel_btn.focus_set()
 
         events = queue.Queue()
         state = {'open': True}
@@ -58,6 +65,7 @@ class MediaOrganizerApp:
             win.destroy()
 
         cancel_btn.config(command=close)
+        win.bind('<Escape>', lambda event: close())
         win.protocol("WM_DELETE_WINDOW", close)
 
         def pump():
@@ -70,10 +78,12 @@ class MediaOrganizerApp:
                         progress_var.set(event.percent)
                     elif isinstance(event, ev.ScanFound):
                         found_label.config(text=f"Files found: {event.count}")
+                        st.config(state='normal')
                         if event.count <= 100:
-                            st.insert('end', event.path + '\n')
+                            st.insert('end', printable(event.path) + '\n')
                         elif event.count == 101:
                             st.insert('end', '... (showing first 100)\n')
+                        st.config(state='disabled')
                     elif isinstance(event, ev.ScanFinished):
                         progress_var.set(100)
                         found_label.config(text=f"Files found: {event.total}")
@@ -84,7 +94,7 @@ class MediaOrganizerApp:
             win.after(100, pump)
 
         self.controller.scan_media_files_async(
-            self.source_var.get(), formats=None, emit=events.put)
+            self.source_var.get(), formats=self._selected_formats(), emit=events.put)
         win.after(100, pump)
         win.transient(self.root)
         win.grab_set()
@@ -103,6 +113,8 @@ class MediaOrganizerApp:
         helpmenu.add_command(label="About / Help...", command=self.show_about_dialog)
         menubar.add_cascade(label="Help", menu=helpmenu)
         root.config(menu=menubar)
+        # Tk buttons only react to Space by default.
+        root.bind_class('Button', '<Return>', lambda event: event.widget.invoke())
 
         # Checkbox: Use earliest date from available tags
         self.use_earliest_date = tk.BooleanVar(value=False)
@@ -138,7 +150,7 @@ class MediaOrganizerApp:
         self.batch_dry_run = False
         self.batch_operation = 'copy'
         self.left_behind = {}
-        self.unread_folders = 0
+        self.unread_folders = self.dvd_folders = 0
         self.summary_win = None
         self.closing = False
         self._start_status()
@@ -148,6 +160,7 @@ class MediaOrganizerApp:
         # --- Tabbed UI ---
         self.notebook = ttk.Notebook(root)
         self.notebook.pack(expand=True, fill="both")
+        self.notebook.enable_traversal()  # Ctrl+Tab
 
         # --- Organizer Tab ---
 
@@ -173,30 +186,33 @@ class MediaOrganizerApp:
 
         op_frame = tk.Frame(self.org_frame)
         op_frame.grid(row=2, column=1, pady=5, sticky='w')
-        tk.Radiobutton(op_frame, text="Copy", variable=self.op_var, value='copy').grid(row=0, column=0, sticky='w')
-        tk.Radiobutton(op_frame, text="Move", variable=self.op_var, value='move').grid(row=0, column=1, sticky='w')
+        tk.Radiobutton(op_frame, text="Copy (originals stay)", variable=self.op_var, value='copy').grid(row=0, column=0, sticky='w')
+        tk.Radiobutton(op_frame, text="Move (originals leave the source folder)", variable=self.op_var, value='move').grid(row=0, column=1, sticky='w')
 
 
         # --- Preview/Scan and Dry Run Buttons ---
 
-        self.preview_btn = tk.Button(self.org_frame, text="Quick Scan (Async)", width=18, command=self.show_scan_info)
+        self.preview_btn = tk.Button(self.org_frame, text="List Files", width=18, command=self.list_files)
         self.preview_btn.grid(row=3, column=0, sticky='ew', pady=2)
-        self.dry_run_cb = tk.Checkbutton(self.org_frame, text="Dry Run (Full Simulation, No File Changes)", variable=self.dry_run_var)
+        self.dry_run_cb = tk.Checkbutton(self.org_frame, text="Dry Run (preview only, nothing is changed)", variable=self.dry_run_var)
         self.dry_run_cb.grid(row=3, column=1, sticky='w')
 
         tag_frame = tk.Frame(self.org_frame)
         tag_frame.grid(row=4, column=0, columnspan=2, sticky='ew', pady=2)
         tag_frame.grid_columnconfigure(0, weight=0)
         tag_frame.grid_columnconfigure(1, weight=1)
-        label_tag_order = tk.Label(tag_frame, text="Metadata date tag order (top = first):")
+        label_tag_order = tk.Label(tag_frame, text="Which date to use, first match wins (the defaults suit most people):")
         label_tag_order.grid(row=0, column=0, columnspan=2, sticky='w', pady=(0,2))
         # Add dropdowns for tag order selection (use grid for visibility and alignment)
         for i, var in enumerate(self.tag_vars):
             tk.Label(tag_frame, text=f"{i+1}.").grid(row=i+1, column=0, sticky='e', padx=(10,2), pady=1)
             om = tk.OptionMenu(tag_frame, var, *self.date_tag_options)
+            om.config(takefocus=1, highlightthickness=1)
             om.grid(row=i+1, column=1, sticky='ew', padx=(0,10), pady=1)
         # Checkbox for using earliest date from available tags
-        tk.Checkbutton(tag_frame, text="Use earliest date from available tags (ignore order)", variable=self.use_earliest_date).grid(row=len(self.tag_vars)+2, column=0, columnspan=2, sticky='w', pady=(6,0))
+        tk.Checkbutton(tag_frame, text="Use the earliest of these dates instead", variable=self.use_earliest_date).grid(row=len(self.tag_vars)+2, column=0, columnspan=2, sticky='w', pady=(6,0))
+        tk.Button(tag_frame, text="Reset Dates to Defaults", command=self.reset_dates).grid(
+            row=len(self.tag_vars)+3, column=1, sticky='w', pady=(2, 0))
 
         # Duplicate handling is automatic: a destination holding identical content
         # is left alone, and one holding different content pushes this file to the
@@ -208,7 +224,7 @@ class MediaOrganizerApp:
             dup_frame,
             text="Identical files are skipped. Different files with the same name "
                  "are kept alongside as _1, _2, ...",
-            fg='gray', wraplength=180, justify='left',
+            fg=GREY, wraplength='135p', justify='left',
         ).grid(row=1, column=0, sticky='w', pady=(2, 0))
 
 
@@ -225,19 +241,16 @@ class MediaOrganizerApp:
         self.eta_label = tk.Label(self.org_frame, textvariable=self.eta_var, anchor='w', fg='green')
         self.eta_label.grid(row=6, column=2, sticky='w')
         self.current_file_var = tk.StringVar(value="")
-        self.current_file_label = tk.Label(self.org_frame, textvariable=self.current_file_var, anchor='w', fg='blue')
+        self.current_file_label = tk.Label(self.org_frame, textvariable=self.current_file_var, anchor='w', fg='blue', width=1)
         self.current_file_label.grid(row=7, column=0, columnspan=3, sticky='ew')
-        self.log_window = scrolledtext.ScrolledText(self.org_frame, width=60, height=10, state='disabled')
+        self.log_window = scrolledtext.ScrolledText(self.org_frame, width=60, height=6, state='disabled')
         self.log_window.grid(row=8, column=0, columnspan=3, pady=5, sticky='nsew')
-        # Add color tags for log window
-        self.log_window.tag_config('error', foreground='red')
-        self.log_window.tag_config('warning', foreground='orange')
         self.include_images = tk.BooleanVar(value=self._loaded_settings.get('include_images', True))
         self.include_videos = tk.BooleanVar(value=self._loaded_settings.get('include_videos', True))
         filter_frame = tk.Frame(self.org_frame)
         filter_frame.grid(row=9, column=0, columnspan=3, sticky='w')
         self.status_var = tk.StringVar(value="")
-        tk.Label(self.org_frame, textvariable=self.status_var, anchor='w', fg='green').grid(
+        tk.Label(self.org_frame, textvariable=self.status_var, anchor='w', fg='green', width=1).grid(
             row=10, column=0, columnspan=3, sticky='ew')
         tk.Label(filter_frame, text="File types:").pack(side='left')
         tk.Checkbutton(filter_frame, text="Images", variable=self.include_images).pack(side='left')
@@ -264,7 +277,9 @@ class MediaOrganizerApp:
         search_entry = tk.Entry(search_frame, textvariable=self.meta_search_var, width=30)
         search_entry.pack(side='left', padx=(2, 10))
         # Table for metadata
-        self.meta_table = ttk.Treeview(meta_frame, columns=("Key", "Value"), show="headings", height=25)
+        # Rows are 20 pixels by default, which cuts the text on scaled screens.
+        ttk.Style(root).configure('Treeview', rowheight=tkfont.nametofont('TkDefaultFont').metrics('linespace') + 5)
+        self.meta_table = ttk.Treeview(meta_frame, columns=("Key", "Value"), show="headings", height=10)
         self.meta_table.heading("Key", text="Key")
         self.meta_table.heading("Value", text="Value")
         self.meta_table.column("Key", width=200, anchor='w')
@@ -273,21 +288,36 @@ class MediaOrganizerApp:
         # Add tag for highlighting important keys
         self.meta_table.tag_configure('highlight', foreground='blue', font=('TkDefaultFont', 10, 'bold'))
         # Info label
-        self.meta_info_label = tk.Label(meta_frame, text='Select a file and click "View Metadata" to see all available metadata.', anchor='w', fg='gray')
+        self.meta_info_label = tk.Label(meta_frame, text='Select a file and click "View Metadata" to see all available metadata.', anchor='w', fg=GREY, width=1)
         self.meta_info_label.pack(fill='x', pady=(0, 5))
 
-    def show_scan_info(self):
-        """Show async scan dialog with clear explanation."""
-        from tkinter import messagebox
-        msg = (
-            "Quick Scan (Async):\n\n"
-            "- Quickly lists all supported files in the source folder using a fast, memory-efficient scan.\n"
-            "- Lets you preview and cancel before organizing.\n"
-            "- Does NOT simulate file moves/copies or show destination paths.\n\n"
-            "For a full simulation of the batch operation (including destination paths, duplicate handling, and errors), use Dry Run."
-        )
-        if messagebox.askokcancel("Quick Scan Info", msg):
+        # Only the log may shrink: the buttons and the status line must stay visible.
+        root.update_idletasks()
+        spare = self.log_window.winfo_reqheight() - 40
+        root.minsize(root.winfo_reqwidth(), root.winfo_reqheight() - spare)
+
+    def list_files(self):
+        if not os.path.isdir(self.source_var.get()):
+            messagebox.showerror("Error", "Please choose a source folder that exists.")
+            return
+        if self._selected_formats():
             self.scan_files_dialog()
+
+    def _selected_formats(self):
+        """Extensions for the ticked file types; says so when none is ticked."""
+        formats = []
+        if self.include_images.get():
+            formats += IMAGE_FORMATS
+        if self.include_videos.get():
+            formats += VIDEO_FORMATS
+        if not formats:
+            messagebox.showerror("Error", "Please select at least one file type (images or videos).")
+        return formats
+
+    def reset_dates(self):
+        for var, tag in zip(self.tag_vars, DEFAULT_DATE_TAGS):
+            var.set(tag)
+        self.use_earliest_date.set(False)
 
     def browse_meta_file(self):
         path = filedialog.askopenfilename(title="Select media file")
@@ -305,7 +335,7 @@ class MediaOrganizerApp:
             import sys, os, traceback
             file_path = self.meta_file_var.get()
             if not file_path:
-                self.meta_info_label.config(text='No file selected.', fg='red')
+                self.meta_info_label.config(text='No file selected.', fg=RED)
                 return
             # --- Extract metadata ---
             try:
@@ -314,10 +344,10 @@ class MediaOrganizerApp:
                 tb = traceback.format_exc()
                 from tkinter import messagebox
                 messagebox.showerror("Metadata Viewer Error", f"Error in metadata viewer:\n{e}\n\n{tb}")
-                self.meta_info_label.config(text=f'Error: {e}', fg='red')
+                self.meta_info_label.config(text=f'Error: {e}', fg=RED)
                 return
             if meta is None:
-                self.meta_info_label.config(text='No metadata found or file not supported.', fg='red')
+                self.meta_info_label.config(text='No metadata found or file not supported.', fg=RED)
                 return
             if isinstance(meta, dict) and 'error' in meta:
                 from tkinter import messagebox
@@ -331,7 +361,7 @@ class MediaOrganizerApp:
                     messagebox.showerror("Metadata Extraction Error", user_msg)
                 else:
                     messagebox.showerror("Metadata Extraction Error", user_msg)
-                self.meta_info_label.config(text=f"Error extracting metadata: {meta['error']}", fg='red')
+                self.meta_info_label.config(text=f"Error extracting metadata: {meta['error']}", fg=RED)
                 return
             if isinstance(meta, dict):
                 # Highlight important tags
@@ -341,13 +371,13 @@ class MediaOrganizerApp:
                     tag = 'highlight' if k.rsplit(':', 1)[-1] in self.date_tag_options else ''
                     self.meta_table.insert('', 'end', values=(k, v), tags=(tag,))
                     self._meta_table_data.append((k, v, tag))
-                self.meta_info_label.config(text=f"{len(meta)} metadata tags found.", fg='gray')
+                self.meta_info_label.config(text=f"{len(meta)} metadata tags found.", fg=GREY)
             else:
-                self.meta_info_label.config(text=f"Unexpected metadata type: {type(meta)}", fg='red')
+                self.meta_info_label.config(text=f"Unexpected metadata type: {type(meta)}", fg=RED)
         except Exception as e:
             import traceback
             tb = traceback.format_exc()
-            self.meta_info_label.config(text=f'Error: {e}', fg='red')
+            self.meta_info_label.config(text=f'Error: {e}', fg=RED)
             logger.error(f'view_metadata exception: {e}\n{tb}')
 
     def filter_metadata_table(self):
@@ -416,14 +446,8 @@ class MediaOrganizerApp:
         dry_run = self.dry_run_var.get()
         tag_order = [v.get().strip() for v in self.tag_vars if v.get().strip()]
         use_earliest = self.use_earliest_date.get()
-        # File type filter
-        formats = []
-        if self.include_images.get():
-            formats += IMAGE_FORMATS
-        if self.include_videos.get():
-            formats += VIDEO_FORMATS
+        formats = self._selected_formats()
         if not formats:
-            messagebox.showerror("Error", "Please select at least one file type (images or videos).")
             return
         if not source or not dest:
             messagebox.showerror("Error", "Please select both source and destination folders.")
@@ -444,12 +468,12 @@ class MediaOrganizerApp:
         self.batch_cancelled = False
         # The controls stay clickable, so the summary must not read them later.
         self.batch_dry_run, self.batch_operation = dry_run, operation
-        self.left_behind, self.unread_folders = {}, 0
+        self.left_behind, self.unread_folders, self.dvd_folders = {}, 0, 0
         if self.summary_win is not None:
             self.summary_win.destroy()  # it pages through the results DB this run clears
             self.summary_win = None
         self.organize_btn.config(state='disabled')
-        # Quick Scan shares the controller's cancel flag; closing it would cancel this batch.
+        # List Files shares the controller's cancel flag; closing it would cancel this batch.
         self.preview_btn.config(state='disabled')
         self.dry_run_cb.config(state='disabled')
         self.cancel_btn.config(state='normal')
@@ -472,11 +496,18 @@ class MediaOrganizerApp:
             self.controller.organize_batch(
                 source, dest, operation, dry_run, tag_order, use_earliest,
                 formats=formats, max_workers=max_workers,
-                emit=self.event_queue.put,
+                emit=self.event_queue.put, confirm=self._ask_from_batch,
             )
         except Exception as e:
             self.event_queue.put(ev.LogLine(f"[FATAL] {e}\n{traceback.format_exc()}"))
-            self.event_queue.put(ev.Finished({'error': 1}, False, 0.0))
+            counts = self.controller.counts + Counter(error=1)
+            self.event_queue.put(ev.Finished(dict(counts), False, 0.0, dict(self.controller.special)))
+
+    def _ask_from_batch(self, text):
+        """Runs on the worker thread: the pump shows the question and sends the answer back."""
+        reply = queue.Queue()
+        self.event_queue.put(ev.Question(text, reply))
+        return reply.get()
 
     def _pump_batch_events(self):
         """Runs on the Tk main thread. The only place widgets are touched."""
@@ -489,12 +520,14 @@ class MediaOrganizerApp:
                     self.files_total = event.total
                     self.left_behind = event.left_behind
                     self.unread_folders = event.unread_folders
+                    self.dvd_folders = event.dvd_folders
                     self._append_log(f"Found {event.total} media files.")
                 elif isinstance(event, ev.ExtractionProgress):
                     self.files_extracted = event.files_done
                     self.last_done_at = time.monotonic()
                 elif isinstance(event, ev.FileStarted):
-                    self.current_file_var.set(event.path)
+                    # Keep the end: the file name matters more than the drive.
+                    self.current_file_var.set(event.path if len(event.path) <= 90 else '...' + event.path[-87:])
                 elif isinstance(event, ev.FileDone):
                     self.files_completed = event.completed
                     self.last_done_at = time.monotonic()
@@ -504,6 +537,8 @@ class MediaOrganizerApp:
                         f"ETA: {event.eta_seconds // 60}m {event.eta_seconds % 60}s"
                         if event.eta_seconds else ""
                     )
+                elif isinstance(event, ev.Question):
+                    event.reply.put(messagebox.askyesno("Not Enough Space?", event.text))
                 elif isinstance(event, ev.LogLine):
                     self._append_log(event.text)
                 elif isinstance(event, ev.Finished):
@@ -613,7 +648,9 @@ class MediaOrganizerApp:
                 lines.append(f"{meaning} (in the {folder} folder): {s[folder]}")
         lines.append(f"Already in the destination, skipped: {s['skipped']}")
         lines.append(f"Errors: {s['errors']}")
-        if self.batch_cancelled:
+        if self.dvd_folders:
+            lines.append(f"DVD folders left as they are: {self.dvd_folders} (see the log)")
+        if self.batch_cancelled or s['not_processed']:
             # Cancelled while still looking for files: the total is only what was found so far.
             nothing_done = not any(n for key, n in s.items() if key != 'not_processed')
             lines.append(f"Not processed: {'everything' if nothing_done else s['not_processed']}. "
@@ -624,7 +661,7 @@ class MediaOrganizerApp:
         if self.unread_folders:
             lines.append(f"Folders that could not be opened: {self.unread_folders} (see the log)")
         if self.batch_operation == 'move' and not self.batch_dry_run and (
-                self.left_behind or self.unread_folders or s['errors']):
+                self.left_behind or self.unread_folders or self.dvd_folders or s['errors']):
             lines.append("Check what is still in the source folder before you erase it.")
         return '\n'.join(lines)
 
@@ -645,7 +682,7 @@ class MediaOrganizerApp:
         msg = self._summary_text()
         win = self.summary_win = Toplevel(self.root)
         win.title("Dry Run Preview (Simulated Actions)" if dry_run else "Summary")
-        Label(win, text=msg, anchor='w', justify='left', fg='red' if self.batch_cancelled else 'black').pack(padx=10, pady=5, anchor='w')
+        Label(win, text=msg, anchor='w', justify='left', fg=RED if self.batch_cancelled else 'black').pack(padx=10, pady=5, anchor='w')
 
         # Pagination controls
         page_size = 100
@@ -701,7 +738,10 @@ class MediaOrganizerApp:
 
         btn_frame = tk.Frame(win)
         btn_frame.pack(pady=5)
-        Button(btn_frame, text="OK", command=win.destroy).pack(side='left', padx=5)
+        ok_btn = Button(btn_frame, text="OK", command=win.destroy)
+        ok_btn.pack(side='left', padx=5)
+        ok_btn.focus_set()
+        win.bind('<Escape>', lambda event: win.destroy())
         Button(btn_frame, text=export_label, command=export).pack(side='left', padx=5)
 
         load_page()
@@ -710,7 +750,6 @@ class MediaOrganizerApp:
         from tkinter import Toplevel, Label, Button, scrolledtext
         win = Toplevel(self.root)
         win.title("About / Help")
-        win.geometry("600x400")
         info = f"""
 Photo & Video Media Organizer v{APP_VERSION}
 
@@ -719,14 +758,16 @@ A modular Python app to organize your photos and videos by date using ExifTool.
 Quick Usage Tips:
 - Select a source and destination folder.
 - Choose Move or Copy.
-- Optionally adjust the metadata tag order for date extraction.
-- Use Quick Scan to list the files before starting.
+- Optionally change which date is used; the defaults suit most people.
+- Use List Files to list the files before starting.
 - Use Dry Run to simulate without making changes.
 - Filter by file type (images/videos).
 - Progress, ETA, and logs are shown during operation.
 - Files are organized into /YYYY/MM/ subfolders by date.
 - Files with no date go to no_metadata/, with a bad date to unsorted/,
   and damaged files to unreadable/.
+- RAW+JPG pairs and edit files (.xmp, .pp3, .aae) stay with their photo.
+- DVD folders are left whole.
 
 Supported formats:
 - Images: {', '.join(IMAGE_FORMATS)}
@@ -740,21 +781,26 @@ For more info, see the README or project repository.
         st.pack(padx=10, pady=10, fill='both', expand=True)
         st.insert('end', info)
         st.configure(state='disabled')
-        Button(win, text="OK", command=win.destroy).pack(pady=5)
-
-# Check for ExifTool at startup
-if not check_exiftool():
-    messagebox.showerror("ExifTool Missing", "ExifTool was not found. Keep the ExifTool folder next to the app.")
-    exit(1)
+        ok_btn = Button(win, text="OK", command=win.destroy)
+        ok_btn.pack(pady=5)
+        ok_btn.focus_set()
+        win.bind('<Escape>', lambda event: win.destroy())
 
 # Main entry point
 if __name__ == "__main__":
+    use_real_pixels()  # before the first window
+    if not check_exiftool():
+        messagebox.showerror(
+            "ExifTool Missing",
+            "The ExifTool folder is missing next to this app.\n\n"
+            "If you opened the app from inside the zip file, extract the whole zip first "
+            "(right-click it, Extract All), then open media_organizer.exe from the extracted folder.")
+        raise SystemExit(1)
     root: Optional[tk.Tk] = None
     try:
         root = tk.Tk()
         import tkinter.ttk  # Needed for Progressbar
         app = MediaOrganizerApp(root)
-        # log_window tags are now set in __init__
         root.mainloop()
     except Exception as e:
         import traceback

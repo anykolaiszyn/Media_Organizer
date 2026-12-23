@@ -28,7 +28,8 @@ below.
 
 ## How to Use
 
-1. Double-click `media_organizer.exe`.
+1. If you downloaded a zip, extract all of it first. Then double-click
+   `media_organizer.exe`.
 2. Click **Browse** next to **Source Folder** and pick the folder full of
    photos/videos you want to organize (it also looks inside subfolders).
 3. Click **Browse** next to **Destination Folder** and pick (or create) the
@@ -70,6 +71,14 @@ left in the file to read.
 
 ### Other things worth knowing
 
+- **Files that belong together stay together:** a RAW and its JPG get the same
+  name and number, and edit files (`.xmp`, `.pp3`, `.aae`) follow their photo.
+- **DVD folders are left whole** (any folder with a `VIDEO_TS.IFO` file), because
+  a disc only plays in one piece.
+- **Sorting a whole drive** skips the Recycle Bin and doesn't follow links to
+  other folders.
+- **Long runs:** the app keeps the PC awake, and asks first if the files may not
+  fit on the destination drive.
 - **File types:** a broad set of common photo formats (JPG, PNG, HEIC, most
   camera RAW formats, and more) and video formats (MP4, MOV, AVI, and more).
   You can filter to just images, just videos, or both in the app.

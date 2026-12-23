@@ -1,7 +1,10 @@
 import ctypes
 import filecmp
+import os
 import re
+import shutil
 import sys
+from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 import csv
@@ -50,6 +53,55 @@ def process_io_bytes():
     if not ctypes.windll.kernel32.GetProcessIoCounters(current_process, ctypes.byref(counters)):
         return None
     return counters[3] + counters[4]
+
+
+@contextmanager
+def keep_awake():
+    """Stop Windows from going to sleep on its idle timer during a long run."""
+    if not sys.platform.startswith('win'):
+        yield
+        return
+    continuous, system_required = 0x80000000, 0x00000001
+    set_state = ctypes.windll.kernel32.SetThreadExecutionState
+    set_state(ctypes.c_uint(continuous | system_required))
+    try:
+        yield
+    finally:
+        set_state(ctypes.c_uint(continuous))
+
+
+def space_shortage(files, source, dest, operation):
+    """(bytes needed, bytes free) when `files` may not fit in dest, else None."""
+    existing = Path(dest).resolve()
+    while not existing.exists() and existing != existing.parent:
+        existing = existing.parent
+    if operation == 'move' and os.stat(source).st_dev == os.stat(existing).st_dev:
+        return None  # a rename on the same drive needs no space
+    needed = 0
+    for path in files:
+        try:
+            needed += os.path.getsize(path)
+        except OSError:
+            pass  # reported when the file itself is processed
+    try:
+        free = shutil.disk_usage(existing).free
+    except OSError:
+        return None  # some network drives can't say
+    return (needed, free) if needed > free else None
+
+
+def printable(path):
+    """Path as text that can always be stored and shown, even with a broken character in it."""
+    return str(path).encode('utf-8', 'replace').decode('utf-8')
+
+
+def use_real_pixels():
+    """Draw sharp text on scaled screens instead of letting Windows stretch the window."""
+    if sys.platform.startswith('win'):
+        try:
+            ctypes.windll.shcore.SetProcessDpiAwareness(1)
+        except (AttributeError, OSError):
+            pass  # Windows 7
 
 
 def check_source_dest_overlap(source, dest):

@@ -175,9 +175,18 @@ def extract_metadata_batch(file_paths, chunk_size=None, emit=None, cancel_flag=N
             chunk_size = 200
     chunk_size = max(1, chunk_size)
 
-    file_paths = [str(p) for p in file_paths]
-    chunks = [file_paths[i:i + chunk_size] for i in range(0, len(file_paths), chunk_size)]
     results = {}
+    readable = []
+    for path in map(str, file_paths):
+        try:
+            path.encode('utf-8')
+            readable.append(path)
+        except UnicodeEncodeError:
+            # NTFS allows half an emoji; writing it to the argfile would end the whole run.
+            results[path] = {"error": "The file name contains a broken character. Rename the file and run again.",
+                             "type": "bad_name"}
+    file_paths = readable
+    chunks = [file_paths[i:i + chunk_size] for i in range(0, len(file_paths), chunk_size)]
     files_done = 0
 
     for i, chunk in enumerate(chunks):
@@ -212,14 +221,14 @@ _ZERO_DATE_PLACEHOLDERS = {'0000:00:00 00:00:00', '0000:00:00'}
 
 
 def select_datetime(metadata, tags=None):
-    """First tag in priority order that has a real value in `metadata`, or None."""
+    """First readable date in tag priority order, else the first unreadable one, or None."""
     if tags is None:
         tags = DEFAULT_DATE_TAGS
-    for tag in tags:
-        for key, value in metadata.items():
-            if _key_matches_tag(key, tag) and value not in _ZERO_DATE_PLACEHOLDERS:
-                return value
-    return None
+    from .utils import parse_exif_date
+    found = [value for tag in tags for key, value in metadata.items()
+             if _key_matches_tag(key, tag) and value not in _ZERO_DATE_PLACEHOLDERS]
+    # A blank or broken first date must not hide a good second one.
+    return next((value for value in found if parse_exif_date(value)), found[0] if found else None)
 
 
 def select_earliest_datetime(metadata, tags=None):

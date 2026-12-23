@@ -462,3 +462,13 @@ def test_a_hanging_file_waits_less_as_its_group_shrinks(monkeypatch):
 
     assert waits[0] == 110 and waits[-1] == 10.5
     assert sum(waits) < 300
+
+
+@pytest.mark.parametrize('broken', ['    :  :     :  :  ', '2020:00:00 00:00:00'])
+def test_a_broken_first_date_does_not_hide_a_good_second_one(broken):
+    from media_organizer.app.metadata_extractor import select_datetime
+    tags = ['DateTimeOriginal', 'CreateDate']
+    metadata = {'EXIF:DateTimeOriginal': broken, 'EXIF:CreateDate': '2020:05:01 10:00:00'}
+    assert select_datetime(metadata, tags) == '2020:05:01 10:00:00'
+    # Nothing better: still returned, so the file goes to unsorted/ and not no_metadata/.
+    assert select_datetime({'EXIF:DateTimeOriginal': broken}, tags) == broken

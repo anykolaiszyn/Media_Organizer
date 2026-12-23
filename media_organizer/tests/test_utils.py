@@ -84,3 +84,30 @@ def test_process_io_bytes_counts_file_comparisons(tmp_path):
     assert files_identical(tmp_path / 'a', tmp_path / 'b')
 
     assert process_io_bytes() - before >= 2_000_000
+
+
+def test_space_shortage_only_when_files_do_not_fit(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from media_organizer.app import utils
+    f = tmp_path / 'a.jpg'
+    f.write_bytes(b'x' * 100)
+    free = [50]
+    monkeypatch.setattr(utils.shutil, 'disk_usage', lambda path: SimpleNamespace(free=free[0]))
+    dest = tmp_path / 'not' / 'there yet'
+
+    assert utils.space_shortage([str(f)], tmp_path, dest, 'copy') == (100, 50)
+    assert utils.space_shortage([str(f)], tmp_path, dest, 'move') is None  # same drive
+    free[0] = 100
+    assert utils.space_shortage([str(f)], tmp_path, dest, 'copy') is None
+
+
+def test_keep_awake_asks_windows_and_lets_go(monkeypatch):
+    import sys
+    from media_organizer.app import utils
+    if not sys.platform.startswith('win'):
+        return
+    calls = []
+    monkeypatch.setattr(utils.ctypes.windll.kernel32, 'SetThreadExecutionState', lambda flags: calls.append(flags.value))
+    with utils.keep_awake():
+        assert calls == [0x80000001]
+    assert calls == [0x80000001, 0x80000000]

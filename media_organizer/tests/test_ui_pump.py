@@ -306,3 +306,56 @@ def test_a_new_run_closes_the_old_summary(app, root, tmp_path, monkeypatch):
 
     assert not old.winfo_exists()
     assert app.batch_dry_run and str(app.dry_run_cb['state']) == 'disabled'
+
+
+def test_a_crash_still_reports_what_was_done(app, monkeypatch):
+    def crash(*args, **kwargs):
+        app.controller.counts.update(wrote=6)
+        raise RuntimeError('boom')
+    monkeypatch.setattr(app.controller, 'organize_batch', crash)
+    app.event_queue = queue.Queue()
+
+    app._run_batch('s', 'd', 'move', False, [], [], None, False)
+
+    events = list(app.event_queue.queue)
+    assert events[-1].counts == {'wrote': 6, 'error': 1}
+
+
+@pytest.mark.parametrize('answer', [True, False])
+def test_batch_questions_are_asked_on_the_main_thread(app, monkeypatch, answer):
+    import threading
+    monkeypatch.setattr('media_organizer.app.main.messagebox.askyesno', lambda title, text: answer)
+    app.event_queue = queue.Queue()
+    got = []
+    worker = threading.Thread(target=lambda: got.append(app._ask_from_batch('Continue anyway?')))
+    worker.start()
+    while app.event_queue.empty():
+        pass
+
+    app._pump_batch_events()
+    worker.join(5)
+
+    assert got == [answer]
+
+
+def test_keyboard_reaches_date_menus_and_enter_presses_buttons(app, root):
+    def every(widget):
+        yield widget
+        for child in widget.winfo_children():
+            yield from every(child)
+    menus = [w for w in every(root) if isinstance(w, tk.OptionMenu)]
+    assert len(menus) == 5 and all(str(m['takefocus']) == '1' for m in menus)
+    assert root.bind_class('Button', '<Return>')
+
+
+def test_reset_dates_and_long_paths(app):
+    from media_organizer.app.config import DEFAULT_DATE_TAGS
+    app.tag_vars[0].set('FileModifyDate')
+    app.reset_dates()
+    assert [v.get() for v in app.tag_vars] == DEFAULT_DATE_TAGS
+
+    app.event_queue = queue.Queue()
+    app.event_queue.put(ev.FileStarted('C:/' + 'folder/' * 40 + 'IMG_1.jpg'))
+    app._pump_batch_events()
+    shown = app.current_file_var.get()
+    assert len(shown) == 90 and shown.endswith('IMG_1.jpg')

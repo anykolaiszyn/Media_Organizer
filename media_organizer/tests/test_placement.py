@@ -215,15 +215,15 @@ class TestConcurrentPlacement:
 class TestMoveToAnotherDrive:
     @pytest.fixture(autouse=True)
     def other_drive(self, monkeypatch):
-        """os.replace refuses to cross drives; only the final temp-file rename works."""
+        """os.rename refuses to cross drives; only the final temp-file rename works."""
         import os
-        real = os.replace
+        real = os.rename
 
-        def replace(src, dst):
+        def rename(src, dst):
             if '.mo_tmp_' not in str(src):
                 raise OSError(18, 'different drive')
             real(src, dst)
-        monkeypatch.setattr('media_organizer.app.organizer.os.replace', replace)
+        monkeypatch.setattr('media_organizer.app.organizer.os.rename', rename)
 
     def test_copy_is_on_disk_before_the_original_goes(self, tmp_path, monkeypatch):
         src = write(tmp_path / 'src' / 'a.jpg', b'photo')
@@ -259,3 +259,70 @@ class TestMoveToAnotherDrive:
         assert not src.exists() and final.read_bytes() == b'photo'
         assert not os.access(final, os.W_OK)
         final.chmod(0o666)
+
+    def test_killed_mid_copy_leaves_no_file_under_the_real_name(self, tmp_path, monkeypatch):
+        from media_organizer.app.organizer import remove_stale_temp_files
+        lib = tmp_path / 'lib' / '2020' / '05'
+        seen = []
+
+        def copy(src, tmp):
+            tmp.write_bytes(b'par')
+            seen.extend(p.name for p in lib.iterdir())
+            raise OSError(5, 'device not ready')
+        monkeypatch.setattr('media_organizer.app.organizer.shutil.copy2', copy)
+        src = write(tmp_path / 'src' / 'a.jpg', b'photo')
+        with pytest.raises(OSError):
+            place_file(src, lib / 'a.jpg', 'move')
+        assert 'a.jpg' not in seen and src.exists()
+
+        write(lib / '.mo_tmp_0123', b'left by a killed run')
+        write(lib / 'keep.jpg', b'photo')
+        remove_stale_temp_files(tmp_path / 'lib')
+        assert [p.name for p in lib.iterdir()] == ['keep.jpg']
+
+
+class TestPlaceGroup:
+    def place(self, tmp_path, names, dry_run=False, operation='move'):
+        from media_organizer.app.organizer import place_group
+        pairs = [(tmp_path / 'src' / n, tmp_path / 'lib' / n) for n in names]
+        return [(o, p.name) for o, p in place_group(pairs, operation, dry_run)]
+
+    @pytest.mark.parametrize('dry_run', [True, False])
+    def test_raw_never_pairs_with_someone_elses_jpg(self, tmp_path, dry_run):
+        write(tmp_path / 'lib' / 'IMG_1.jpg', b'camera A')
+        names = ['IMG_1.cr2', 'IMG_1.jpg', 'IMG_1.xmp', 'IMG_1.jpg.pp3']
+        for n in names:
+            write(tmp_path / 'src' / n, n.encode())
+
+        placed = self.place(tmp_path, names, dry_run)
+
+        assert placed == [(Placement.RENAMED, n) for n in
+                          ['IMG_1_1.cr2', 'IMG_1_1.jpg', 'IMG_1_1.xmp', 'IMG_1_1.jpg.pp3']]
+        assert (tmp_path / 'lib' / 'IMG_1.jpg').read_bytes() == b'camera A'
+
+    def test_late_raw_joins_its_jpg_that_was_filed_under_a_new_name(self, tmp_path):
+        write(tmp_path / 'lib' / 'IMG_1.jpg', b'camera A')
+        write(tmp_path / 'lib' / 'IMG_1_1.jpg', b'camera B')
+        write(tmp_path / 'src' / 'IMG_1.jpg', b'camera B')
+        write(tmp_path / 'src' / 'IMG_1.cr2', b'raw B')
+
+        assert self.place(tmp_path, ['IMG_1.cr2', 'IMG_1.jpg']) == [
+            (Placement.RENAMED, 'IMG_1_1.cr2'), (Placement.SKIPPED_IDENTICAL, 'IMG_1_1.jpg')]
+
+    def test_copying_a_group_again_changes_nothing(self, tmp_path):
+        names = ['a.cr2', 'a.jpg', 'a.xmp']
+        for n in names:
+            write(tmp_path / 'src' / n, n.encode())
+        self.place(tmp_path, names, operation='copy')
+
+        assert self.place(tmp_path, names, operation='copy') == [(Placement.SKIPPED_IDENTICAL, n) for n in names]
+        assert len(list((tmp_path / 'lib').iterdir())) == 3
+
+    def test_one_failure_does_not_stop_the_rest(self, tmp_path):
+        from media_organizer.app.organizer import place_group
+        write(tmp_path / 'src' / 'a.jpg', b'x')
+        pairs = [(tmp_path / 'src' / n, tmp_path / 'lib' / n) for n in ('a.cr2', 'a.jpg')]
+
+        (failed, _), (outcome, _) = place_group(pairs, 'move')
+
+        assert isinstance(failed, FileNotFoundError) and outcome is Placement.WROTE

@@ -366,3 +366,9 @@ def test_async_scan_publishes_found_files_and_a_total(monkeypatch, tmp_path):
     assert len(found) == 3
     assert [e.count for e in found] == [1, 2, 3]
     assert [e for e in events if isinstance(e, ev.ScanFinished)][-1].total == 3
+
+
+def test_chunks_never_split_files_that_belong_together():
+    from media_organizer.app.ui_controller import _chunk_groups
+    assert _chunk_groups([['a'], ['b1', 'b2'], ['c'], ['d1', 'd2', 'd3', 'd4']], 3) == [
+        [['a'], ['b1', 'b2']], [['c']], [['d1', 'd2', 'd3', 'd4']]]

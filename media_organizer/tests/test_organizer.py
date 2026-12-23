@@ -179,7 +179,7 @@ def test_a_failed_placement_reports_the_real_reason(tmp_path, monkeypatch):
     def disk_full(*args, **kwargs):
         raise OSError(28, 'No space left on device')
 
-    monkeypatch.setattr('media_organizer.app.organizer.place_file', disk_full)
+    monkeypatch.setattr('media_organizer.app.organizer._put', disk_full)
     src = tmp_path / 'src'
     src.mkdir()
     (src / 'a.jpg').write_bytes(b'x')
@@ -229,3 +229,59 @@ def test_dry_run_predicts_duplicates_and_renames_within_the_source(tmp_path):
 
     assert dry == real
     assert [r[1] for r in dry] == [P.WROTE, P.SKIPPED_IDENTICAL, P.RENAMED]
+
+
+def _run(src, lib, operation='move', **kwargs):
+    from media_organizer.app.ui_controller import MediaOrganizerController
+    events = []
+    controller = MediaOrganizerController()
+    controller.organize_batch(str(src), str(lib), operation, False, None, False, emit=events.append, **kwargs)
+    rows = controller.batch_db.export_rows()
+    controller.batch_db.close()
+    return events, rows
+
+
+def test_batch_keeps_sidecars_with_their_photo_and_dvds_whole(tmp_path):
+    src, lib = tmp_path / 'src', tmp_path / 'lib'
+    disc = src / 'disc' / 'VIDEO_TS'
+    disc.mkdir(parents=True)
+    for name in ('VIDEO_TS.IFO', 'VTS_01_0.IFO', 'VTS_01_1.VOB'):
+        (disc / name).write_bytes(b'x')
+    (src / 'a.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    for name in ('a.svg.pp3', 'a.xmp', 'orphan.xmp'):
+        (src / name).write_text(name)
+
+    events, _ = _run(src, lib)
+
+    assert sorted(p.name for p in (lib / 'no_metadata').iterdir()) == ['a.svg', 'a.svg.pp3', 'a.xmp']
+    assert len(list(disc.iterdir())) == 3
+    assert events[0].dvd_folders == 1 and events[0].left_behind == {'.xmp': 1}
+    assert events[0].total == 3 and events[-1].counts == {'wrote': 3}
+
+
+def test_a_broken_file_name_does_not_stop_the_run(tmp_path):
+    src, lib = tmp_path / 'src', tmp_path / 'lib'
+    src.mkdir()
+    (src / 'bad\ud83d.jpg').write_bytes(b'x')
+    (src / 'good.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+
+    events, rows = _run(src, lib)
+
+    assert (lib / 'no_metadata' / 'good.svg').exists() and (src / 'bad\ud83d.jpg').exists()
+    assert events[-1].counts == {'wrote': 1, 'error': 1}
+    assert 'broken character' in rows[0][4]
+
+
+@pytest.mark.parametrize('answer', [True, False])
+def test_batch_asks_before_filling_the_drive(tmp_path, monkeypatch, answer):
+    monkeypatch.setattr('media_organizer.app.ui_controller.space_shortage', lambda *a: (50e9, 30e9))
+    src, lib = tmp_path / 'src', tmp_path / 'lib'
+    src.mkdir()
+    (src / 'a.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+    asked = []
+
+    events, _ = _run(src, lib, 'copy', confirm=lambda text: asked.append(text) or answer)
+
+    assert '50.0 GB' in asked[0] and '30.0 GB' in asked[0]
+    assert (lib / 'no_metadata' / 'a.svg').exists() is answer
+    assert events[-1].cancelled is not answer

@@ -56,3 +56,23 @@ def test_scan_reports_what_it_leaves_behind(tmp_path, monkeypatch):
 
     assert report.left_behind == {'.mov': 1, '.pdf': 2, 'no extension': 1}
     assert [e.filename for e in report.unread_folders] == [str(locked)]
+
+
+def test_scan_skips_the_recycle_bin_and_does_not_follow_links(tmp_path):
+    import subprocess
+    import sys
+    from media_organizer.app.scanner import ScanReport, scan_media_files_iter
+    source, elsewhere = tmp_path / 'src', tmp_path / 'elsewhere'
+    for folder in (source / '$RECYCLE.BIN' / 'S-1', source / 'System Volume Information', elsewhere):
+        folder.mkdir(parents=True)
+        (folder / 'deleted.jpg').write_bytes(b'x')
+    (source / 'a.jpg').write_bytes(b'x')
+    if sys.platform.startswith('win'):
+        subprocess.run(['cmd', '/c', 'mklink', '/J', str(source / 'link'), str(elsewhere)],
+                       check=True, capture_output=True)
+
+    report = ScanReport()
+    assert scan_media_files(str(source), report=report) == [str(source / 'a.jpg')]
+    assert list(scan_media_files_iter(str(source))) == [str(source / 'a.jpg')]
+    if sys.platform.startswith('win'):
+        assert report.linked_folders == [str(source / 'link')]

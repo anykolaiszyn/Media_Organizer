@@ -7,14 +7,14 @@ import stat
 import threading
 from uuid import uuid4
 from .logger import logger
+from .scanner import related_key
 from .metadata_extractor import select_datetime, select_earliest_datetime
 from .utils import ensure_dir, files_identical, parse_exif_date
 
 _MAX_RENAME_ATTEMPTS = 10000
+_TEMP_PREFIX = '.mo_tmp_'
 
-# A destination being claimed or filled is briefly unreadable on Windows and
-# briefly empty everywhere. Serialising per directory keeps workers from
-# comparing against another worker's half-written file.
+# Serialising per directory keeps two workers from choosing the same free name.
 _placement_locks = {}
 _placement_locks_guard = threading.Lock()
 
@@ -43,62 +43,96 @@ class Placement(Enum):
     RENAMED = 'renamed'
 
 
-def _candidate_paths(dest_path):
-    yield dest_path, Placement.WROTE
-    for i in range(1, _MAX_RENAME_ATTEMPTS):
-        yield dest_path.parent / f"{dest_path.stem}_{i}{dest_path.suffix}", Placement.RENAMED
-
-
 def place_file(src, dest_path, operation='copy', dry_run=False, planned=None):
-    """Put src at dest_path, never overwriting content that differs from it.
+    """place_group for one file; returns (Placement, final_path) or raises."""
+    [(outcome, final_path)] = place_group([(src, dest_path)], operation, dry_run, planned)
+    if isinstance(outcome, Exception):
+        raise outcome
+    return outcome, final_path
 
-    Returns (Placement, final_path). An occupied name whose content matches src
-    is left alone; one whose content differs pushes src to the next free
-    `_1`, `_2`, ... name. Names are claimed with O_CREAT|O_EXCL so concurrent
-    workers cannot both win the same one. `planned` ({path: source}) lets a dry
-    run remember the names it has already given out.
+
+def place_group(pairs, operation='copy', dry_run=False, planned=None):
+    """Put files that belong together (RAW+JPG, photo+sidecar) in one folder under one name.
+
+    `pairs` is [(src, dest_path)] sharing a destination folder and base name.
+    Returns (Placement, final_path) per pair, or (exception, None) for one that failed.
+
+    Nothing is overwritten. A file whose content is already filed is skipped; the
+    rest take the first `_1`, `_2`, ... that is free for the whole group, so a RAW
+    never ends up next to someone else's JPG. `planned` ({path: source}) lets a
+    dry run remember the names it has already given out.
     """
-    src = Path(src)
-    dest_path = Path(dest_path)
+    pairs = [(Path(src), Path(dest_path)) for src, dest_path in pairs]
+    planned = {} if planned is None else planned
+    # Shortest name is the photo; "IMG_1.jpg.xmp" must become "IMG_1_1.jpg.xmp".
+    stem_length = min(len(dest_path.stem) for _, dest_path in pairs)
 
-    with _placement_lock(dest_path.parent):
-        for candidate, outcome in _candidate_paths(dest_path):
-            if dry_run:
-                twin = candidate if candidate.exists() else (planned or {}).get(candidate)
-                if twin is None:
-                    if planned is not None:
-                        planned[candidate] = src
-                    return outcome, candidate
-                if files_identical(src, twin):
-                    return Placement.SKIPPED_IDENTICAL, candidate
+    def name(index, number):
+        dest_path = pairs[index][1]
+        if number == 0:
+            return dest_path
+        return dest_path.with_name(f"{dest_path.name[:stem_length]}_{number}{dest_path.name[stem_length:]}")
+
+    def taken(path):
+        return path.exists() or (dry_run and path in planned)
+
+    results = {}
+    filed_as = {}
+    with _placement_lock(pairs[0][1].parent):
+        for index, (src, _) in enumerate(pairs):
+            try:
+                number = _find_filed(src, lambda n: name(index, n), taken, operation, dry_run, planned)
+            except Exception as e:
+                results[index] = (e, None)
                 continue
+            if number is not None:
+                filed_as[index] = number
+                results[index] = (Placement.SKIPPED_IDENTICAL, name(index, number))
 
-            ensure_dir(candidate.parent)
-            while not _claim(candidate):
+        while len(results) < len(pairs):
+            number = next((n for n in range(_MAX_RENAME_ATTEMPTS)
+                           if all(filed_as.get(i) == n or not taken(name(i, n)) for i in range(len(pairs)))), None)
+            for index, (src, _) in enumerate(pairs):
+                if index in results:
+                    continue
+                if number is None:
+                    results[index] = (RuntimeError(f"No free name for {name(index, 0)}"), None)
+                    continue
+                target = name(index, number)
                 try:
-                    if _already_filed(src, candidate, operation):
-                        return Placement.SKIPPED_IDENTICAL, candidate
-                except FileNotFoundError:
-                    if not candidate.exists():
-                        continue  # another worker just moved it away: the name is free now
-                    raise
-                break  # a different file holds this name; try the next one
-            else:
-                _fill_claimed_path(src, candidate, operation)
-                return outcome, candidate
+                    if dry_run:
+                        planned[target] = src
+                    else:
+                        ensure_dir(target.parent)
+                        _put(src, target, operation)
+                except FileExistsError:
+                    break  # another program took the name just now; choose again
+                except Exception as e:
+                    results[index] = (e, None)
+                    continue
+                filed_as[index] = number
+                results[index] = (Placement.RENAMED if number else Placement.WROTE, target)
+    return [results[index] for index in range(len(pairs))]
 
-    raise RuntimeError(
-        f"No free name for {dest_path} after {_MAX_RENAME_ATTEMPTS} attempts"
-    )
 
-
-def _claim(candidate):
-    """Create `candidate` as an empty placeholder, or return False if the name is taken."""
-    try:
-        os.close(os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY))
-        return True
-    except FileExistsError:
-        return False
+def _find_filed(src, name, taken, operation, dry_run, planned):
+    """Number of the name under which src's content is already filed, or None."""
+    for number in range(_MAX_RENAME_ATTEMPTS):
+        candidate = name(number)
+        if not taken(candidate):
+            return None
+        try:
+            if dry_run:
+                twin = candidate if candidate.exists() else planned[candidate]
+                if files_identical(src, twin):
+                    return number
+            elif _already_filed(src, candidate, operation):
+                return number
+        except FileNotFoundError:
+            if candidate.exists() or not src.exists():
+                raise
+            return None  # another worker just moved it away: the name is free now
+    return None
 
 
 def _already_filed(src, candidate, operation):
@@ -137,41 +171,61 @@ def _flush_to_disk(path):
     os.chmod(path, mode)
 
 
-def _fill_claimed_path(src, candidate, operation):
-    """Populate a name we already own, never leaving a partial file under it."""
+def _rename_new(src, target):
+    """Rename without ever replacing an existing target."""
+    if os.name != 'nt' and os.path.exists(target):
+        # shortcut: check-then-rename can race with other programs; os.rename refuses by itself on Windows
+        raise FileExistsError(target)
+    os.rename(src, target)
+
+
+def _put(src, target, operation):
+    """Move or copy src to the free name `target`, never leaving a partial file under it."""
     if operation == 'move':
         try:
-            os.replace(src, candidate)
+            _rename_new(src, target)
             return
+        except FileExistsError:
+            raise
         except OSError:
-            pass  # different volume; fall back to copy then delete
+            pass  # different drive; fall back to copy then delete
 
-    tmp = candidate.parent / f".mo_tmp_{uuid4().hex}"
+    tmp = target.parent / f"{_TEMP_PREFIX}{uuid4().hex}"
     try:
         shutil.copy2(src, tmp)
         if operation == 'move':
             _flush_to_disk(tmp)  # the original is deleted below
-        os.replace(tmp, candidate)
+        _rename_new(tmp, target)
     except BaseException:
-        for leftover in (tmp, candidate):
-            try:
-                _remove(leftover)
-            except OSError:
-                pass
+        try:
+            _remove(tmp)
+        except OSError:
+            pass
         raise
     if operation == 'move':
         _remove(src)
+
+
+def remove_stale_temp_files(dest_folder):
+    """Delete partial copies left by a run that was killed. One in use is locked by Windows."""
+    for pattern in ('*', '*/*'):
+        for tmp in Path(dest_folder).glob(f"{pattern}/{_TEMP_PREFIX}*"):
+            try:
+                _remove(tmp)
+            except OSError:
+                pass
 
 
 def organize_files(files, dest_folder, metadata_by_path, operation='copy', dry_run=False,
                    tag_order=None, use_earliest=False, planned=None):
     """File each path under dest_folder/YYYY/MM using its already-extracted metadata.
 
-    Returns a list of (source_path, Placement, final_path) so callers can report
-    what happened instead of inferring it from log text.
+    Returns (source_path, Placement, final_path) per file, or (source_path,
+    exception, None) for one that could not be placed. Files with the same
+    source folder and base name keep sharing a name (see place_group).
     """
     dest_folder = Path(dest_folder)
-    results = []
+    groups = {}
     for file_path in files:
         metadata = metadata_by_path.get(str(file_path), {})
         if metadata.get('type') == 'unreadable':
@@ -183,9 +237,17 @@ def organize_files(files, dest_folder, metadata_by_path, operation='copy', dry_r
             continue
         else:
             dest_path = _destination_for(file_path, dest_folder, metadata, tag_order, use_earliest)
-        outcome, final_path = place_file(file_path, dest_path, operation, dry_run, planned)
-        results.append((str(file_path), outcome, str(final_path)))
-        _log_placement(file_path, final_path, operation, outcome, dry_run)
+        groups.setdefault((related_key(file_path), dest_path.parent), []).append((file_path, dest_path))
+
+    results = []
+    for pairs in groups.values():
+        placed = place_group(pairs, operation, dry_run, planned)
+        for (file_path, _), (outcome, final_path) in zip(pairs, placed):
+            if isinstance(outcome, Exception):
+                results.append((str(file_path), outcome, None))
+                continue
+            results.append((str(file_path), outcome, str(final_path)))
+            _log_placement(file_path, final_path, operation, outcome, dry_run)
     return results
 
 
