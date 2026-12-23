@@ -223,3 +223,50 @@ def test_results_window_lists_what_happened(app, root, tmp_path, dry_run, title)
     app.controller.batch_db.close()
     assert win.title() == title
     assert 'a.jpg | move | error | ERROR: Disk full' in text
+
+
+def test_status_line_tells_working_from_stuck(app, monkeypatch):
+    """One 4 GB video leaves the progress bar still for minutes; the status line must not."""
+    clock, io = [100.0], [0]
+    monkeypatch.setattr('media_organizer.app.main.time.monotonic', lambda: clock[0])
+    monkeypatch.setattr('media_organizer.app.main.process_io_bytes', lambda: io[0])
+    app._start_status()
+
+    def after(seconds, mb, *events):
+        app.event_queue = queue.Queue()
+        for event in events:
+            app.event_queue.put(event)
+        clock[0] += seconds
+        io[0] += mb * 1_000_000
+        app._pump_batch_events()
+        return app.status_var.get()
+
+    assert 'Reading dates' in after(2, 0, ev.Scanned(1393))
+    # ExifTool is a separate process, so no disk activity of ours is normal here.
+    assert 'No disk activity' not in after(60, 0)
+    assert '25 MB/s' in after(
+        2, 50, ev.ExtractionProgress(1, 7, 200, 1393), ev.FileStarted('big.mov'))
+    text = after(60, 1500)
+    assert '25 MB/s' in text and '1m' in text
+    assert 'No disk activity for 45s' in after(45, 0)
+
+
+def test_closing_during_a_batch_waits_for_the_file_in_progress(app, monkeypatch):
+    destroyed = []
+    monkeypatch.setattr(app.root, 'destroy', lambda: destroyed.append(True))
+    monkeypatch.setattr(app, 'show_summary_dialog', lambda: pytest.fail('window is closing'))
+    app.event_queue = queue.Queue()
+    app.is_processing = True
+    app._start_status()
+
+    app.cleanup_on_exit()
+    app.status_at -= 1  # the line refreshes once a second
+    app._pump_batch_events()
+
+    assert app.controller.cancel_flag and not destroyed
+    assert 'close by itself' in app.status_var.get()
+
+    app.event_queue.put(ev.Finished({'cancelled': 3}, True, 1.0))
+    app._pump_batch_events()
+
+    assert destroyed == [True]

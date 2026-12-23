@@ -3,6 +3,7 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, scrolledtext
 import tkinter.ttk as ttk
 import threading
+import time
 import queue
 import traceback
 from media_organizer.app.ui_controller import MediaOrganizerController
@@ -10,7 +11,7 @@ from media_organizer.app.exiftool_check import check_exiftool
 from media_organizer.app.config import IMAGE_FORMATS, VIDEO_FORMATS, DEFAULT_DATE_TAGS
 from media_organizer.app.logger import logger
 from media_organizer.app import batch_events as ev
-from media_organizer.app.utils import check_source_dest_overlap, write_csv_safe
+from media_organizer.app.utils import check_source_dest_overlap, process_io_bytes, write_csv_safe
 import json
 from typing import Optional
 
@@ -19,6 +20,12 @@ APP_VERSION = "1.0.2"
 # --- UI Setup ---
 class MediaOrganizerApp:
     def cleanup_on_exit(self):
+        if self.is_processing and not self.closing:
+            # The process outlives the window until files in progress are done, so
+            # stay visible; _on_batch_finished closes it. A second close hides it anyway.
+            self.closing = True
+            self.cancel_organize()
+            return
         # Attempt to cancel any running batch and ExifTool process
         try:
             self.controller.cancel()
@@ -126,6 +133,9 @@ class MediaOrganizerApp:
         # so undated files would be filed under the copy date, not the capture date.
         self.tag_vars = [tk.StringVar(value=tag) for tag in DEFAULT_DATE_TAGS]
         self.is_processing = False
+        self.batch_cancelled = False
+        self.closing = False
+        self._start_status()
 
         self.load_last_folders()
 
@@ -220,6 +230,9 @@ class MediaOrganizerApp:
         self.include_videos = tk.BooleanVar(value=self._loaded_settings.get('include_videos', True))
         filter_frame = tk.Frame(self.org_frame)
         filter_frame.grid(row=9, column=0, columnspan=3, sticky='w')
+        self.status_var = tk.StringVar(value="")
+        tk.Label(self.org_frame, textvariable=self.status_var, anchor='w', fg='green').grid(
+            row=10, column=0, columnspan=3, sticky='ew')
         tk.Label(filter_frame, text="File types:").pack(side='left')
         tk.Checkbutton(filter_frame, text="Images", variable=self.include_images).pack(side='left')
         tk.Checkbutton(filter_frame, text="Videos", variable=self.include_videos).pack(side='left')
@@ -429,6 +442,7 @@ class MediaOrganizerApp:
         self.cancel_btn.config(state='normal')
         self.summary = {'organized': 0, 'skipped': 0, 'errors': 0, 'cancelled': 0}
         self.event_queue = queue.Queue()
+        self._start_status()
 
         max_workers = None
         threading.Thread(
@@ -460,10 +474,16 @@ class MediaOrganizerApp:
                 event = self.event_queue.get_nowait()
                 if isinstance(event, ev.Scanned):
                     self.progress_var.set(0)
+                    self.files_total = event.total
                     self._append_log(f"Found {event.total} media files.")
+                elif isinstance(event, ev.ExtractionProgress):
+                    self.files_extracted = event.files_done
+                    self.last_done_at = time.monotonic()
                 elif isinstance(event, ev.FileStarted):
                     self.current_file_var.set(event.path)
                 elif isinstance(event, ev.FileDone):
+                    self.files_completed = event.completed
+                    self.last_done_at = time.monotonic()
                     pct = 100 * event.completed / event.total if event.total else 100
                     self.progress_var.set(pct)
                     self.eta_var.set(
@@ -478,11 +498,58 @@ class MediaOrganizerApp:
             pass
 
         if finished is None:
+            self._update_status()
             self.root.after(100, self._pump_batch_events)
         else:
             self._on_batch_finished(finished)
 
+    def _start_status(self):
+        now = time.monotonic()
+        self.files_total = None
+        self.files_extracted = self.files_completed = 0
+        self.last_done_at = self.last_io_at = self.status_at = now
+        self.status_io = process_io_bytes()
+
+    def _update_status(self):
+        """Show live disk activity: a multi-GB video holds the progress bar still for minutes."""
+        now = time.monotonic()
+        if now - self.status_at < 1:
+            return
+        io = process_io_bytes()
+        rate = None if io is None else (io - self.status_io) / (now - self.status_at) / 1e6
+        self.status_at, self.status_io = now, io
+        if rate is None or rate >= 0.1:
+            self.last_io_at = now
+
+        def ago(since):
+            minutes, seconds = divmod(int(now - since), 60)
+            return f"{minutes}m {seconds}s" if minutes else f"{seconds}s"
+
+        if self.batch_cancelled:
+            text = "Finishing the files in progress"
+            if self.closing:
+                text += ", then this window will close by itself"
+        elif self.files_total is None:
+            text = "Looking for files..."
+        elif self.files_completed >= self.files_extracted:
+            # ExifTool is doing the work here, so our own disk activity says nothing.
+            text = f"Reading dates ({self.files_completed} of {self.files_total} files done)"
+            self.last_io_at = now
+        else:
+            text = f"Working: {self.files_completed} of {self.files_total} files done"
+        idle = now - max(self.last_io_at, self.last_done_at)
+        if idle >= 30:
+            text += f". No disk activity for {ago(max(self.last_io_at, self.last_done_at))}"
+        elif rate is not None and rate >= 0.1:
+            text += f". Disk: {rate:.0f} MB/s"
+        if now - self.last_done_at >= 10:
+            text += f". Last progress {ago(self.last_done_at)} ago, large videos can take minutes"
+        self.status_var.set(text)
+
     def _on_batch_finished(self, finished):
+        if self.closing:
+            self.root.destroy()
+            return
         counts = finished.counts
         self.summary = {
             'organized': counts.get('wrote', 0) + counts.get('renamed', 0),
@@ -497,6 +564,7 @@ class MediaOrganizerApp:
         self.cancel_btn.config(state='disabled')
         self.current_file_var.set("")
         self.eta_var.set("")
+        self.status_var.set("")
         if not finished.cancelled:
             self.progress_var.set(100)
         self.show_summary_dialog()

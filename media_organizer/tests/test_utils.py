@@ -1,3 +1,4 @@
+from datetime import datetime
 from media_organizer.app.utils import ensure_dir, is_supported_file, parse_exif_date
 from pathlib import Path
 import tempfile
@@ -17,6 +18,8 @@ def test_parse_exif_date():
     assert parse_exif_date('2022:01:02').month == 1
     assert parse_exif_date('bad string') is None
     assert parse_exif_date('   ') is None
+    # Fuji AVIs pad single digits with a space
+    assert parse_exif_date('2010: 1: 3 15:12:59') == datetime(2010, 1, 3)
 
 
 import csv
@@ -70,3 +73,14 @@ def test_exiftool_check_ignores_copies_the_app_never_runs(tmp_path, monkeypatch)
     monkeypatch.setattr('shutil.which', lambda name: 'C:/elsewhere/exiftool.exe')
 
     assert exiftool_check.check_exiftool() is False
+
+
+def test_process_io_bytes_counts_file_comparisons(tmp_path):
+    from media_organizer.app.utils import files_identical, process_io_bytes
+    for name in ('a', 'b'):
+        (tmp_path / name).write_bytes(b'x' * 1_000_000)
+    before = process_io_bytes()
+
+    assert files_identical(tmp_path / 'a', tmp_path / 'b')
+
+    assert process_io_bytes() - before >= 2_000_000

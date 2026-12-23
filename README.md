@@ -40,6 +40,9 @@ below.
    a folder you've never organized before.
 6. Click **Organize**. A progress bar and estimated time remaining appear
    for large batches; click **Cancel** at any time to stop.
+   The line at the bottom shows live disk activity, so you can tell a large
+   video from a stall. If you close the window mid-run, it finishes the files
+   in progress and then closes by itself.
 7. When it finishes, a summary dialog reports how many files were sorted,
    how many were skipped as duplicates, and whether anything had a problem
    — with a detailed, exportable list if you want to dig in.

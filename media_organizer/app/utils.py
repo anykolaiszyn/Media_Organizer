@@ -1,4 +1,7 @@
+import ctypes
 import filecmp
+import re
+import sys
 from datetime import datetime
 from pathlib import Path
 import csv
@@ -38,6 +41,17 @@ def files_identical(a, b):
     return filecmp.cmp(str(a), str(b), shallow=False)
 
 
+def process_io_bytes():
+    """Bytes this process has read and written so far, or None where Windows can't say."""
+    if not sys.platform.startswith('win'):
+        return None
+    counters = (ctypes.c_ulonglong * 6)()  # IO_COUNTERS: 3 operation counts, then read/write/other bytes
+    current_process = ctypes.c_void_p(-1)
+    if not ctypes.windll.kernel32.GetProcessIoCounters(current_process, ctypes.byref(counters)):
+        return None
+    return counters[3] + counters[4]
+
+
 def check_source_dest_overlap(source, dest):
     """Raise ValueError if the source is missing or the destination sits strictly inside it.
 
@@ -68,7 +82,8 @@ def parse_exif_date(date_str):
     if not date_str or not isinstance(date_str, str):
         return None
     try:
-        return datetime.strptime(date_str.split()[0], '%Y:%m:%d')
+        # Some cameras pad with spaces: '2010: 1: 3 15:12:59'
+        return datetime.strptime(re.sub(r':\s+', ':', date_str).split()[0], '%Y:%m:%d')
     except (ValueError, IndexError) as e:  # IndexError: whitespace-only string
         log(f"Invalid date format '{date_str}': {e}")
         return None
