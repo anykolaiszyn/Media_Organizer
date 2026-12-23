@@ -4,13 +4,15 @@ The controller knows nothing about queues or Tk. It calls a plain `emit`
 callable; the GUI backs that with a queue.Queue drained on the main thread,
 and tests back it with a list.
 """
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 
 @dataclass(frozen=True)
 class Scanned:
     total: int
+    left_behind: dict = field(default_factory=dict)  # extension -> files the scan passed over
+    unread_folders: int = 0
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class Finished:
     counts: dict
     cancelled: bool
     elapsed: float
+    special: dict = field(default_factory=dict)  # files placed per folder in SPECIAL_FOLDERS
 
 
 @dataclass(frozen=True)

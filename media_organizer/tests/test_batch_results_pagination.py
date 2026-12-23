@@ -6,7 +6,7 @@ def test_batch_results_db_pagination():
     try:
         # Insert 250 results
         for i in range(250):
-            db.insert_result(f'file{i}.jpg', 'copy', 'done', {'meta': i}, error=None)
+            db.insert_result(f'file{i}.jpg', 'copy', 'done', None, error=None)
         # Fetch first page (default 100)
         page1 = db.fetch_results(limit=100, offset=0)
         assert len(page1) == 100

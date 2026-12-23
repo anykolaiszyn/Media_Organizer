@@ -1,6 +1,6 @@
 # Supported formats for images and videos
 IMAGE_FORMATS = [
-    '.jpg', '.jpeg', '.png', '.cr2', '.nef', '.arw', '.heic', '.heif', '.dng', '.webp',
+    '.jpg', '.jpeg', '.png', '.cr2', '.cr3', '.nef', '.arw', '.heic', '.heif', '.dng', '.webp',
     '.tif', '.tiff', '.bmp', '.gif', '.orf', '.rw2', '.raf', '.pef', '.srw', '.rwl',
     '.jp2', '.j2k', '.pbm', '.pgm', '.ppm', '.3fr', '.erf', '.mef', '.mos', '.iiq', '.kdc',
     '.jxr', '.wdp', '.hdp', '.srf', '.sr2', '.svg'

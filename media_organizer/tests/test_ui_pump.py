@@ -58,13 +58,15 @@ def test_finished_counts_become_the_summary(app):
         counts={'wrote': 7, 'renamed': 2, 'skipped_identical': 5, 'error': 1},
         cancelled=False,
         elapsed=12.5,
+        special={'no_metadata': 2},
     ))
     shown = {}
     app.show_summary_dialog = lambda: shown.update(app.summary)
 
     app._pump_batch_events()
 
-    assert shown == {'organized': 9, 'skipped': 5, 'errors': 1, 'cancelled': 0}
+    assert shown == {'dated': 7, 'no_metadata': 2, 'unsorted': 0, 'unreadable': 0,
+                     'skipped': 5, 'errors': 1, 'not_processed': 0}
 
 
 def test_log_lines_reach_the_log_widget(app):
@@ -212,8 +214,9 @@ def test_metadata_viewer_highlights_group_prefixed_date_tags(app, monkeypatch):
 def test_results_window_lists_what_happened(app, root, tmp_path, dry_run, title):
     from media_organizer.app.batch_results_db import BatchResultsDB
     app.controller.batch_db = BatchResultsDB(str(tmp_path / 'r.sqlite3'))
-    app.controller.batch_db.insert_result('a.jpg', 'move', 'error', {}, error='Disk full')
-    app.dry_run_var.set(dry_run)
+    app.controller.batch_db.insert_result('a.jpg', 'move', 'error', None, error='Disk full')
+    app.batch_dry_run = dry_run
+    app.dry_run_var.set(not dry_run)  # ticked or cleared while the batch ran
 
     app._on_batch_finished(ev.Finished({'error': 1}, False, 0.0))
 
@@ -222,7 +225,7 @@ def test_results_window_lists_what_happened(app, root, tmp_path, dry_run, title)
                    if isinstance(w, tk.Text))
     app.controller.batch_db.close()
     assert win.title() == title
-    assert 'a.jpg | move | error | ERROR: Disk full' in text
+    assert 'a.jpg | ERROR: Disk full' in text
 
 
 def test_status_line_tells_working_from_stuck(app, monkeypatch):
@@ -270,3 +273,36 @@ def test_closing_during_a_batch_waits_for_the_file_in_progress(app, monkeypatch)
     app._pump_batch_events()
 
     assert destroyed == [True]
+
+
+def test_summary_names_everything_that_is_not_filed(app):
+    app.show_summary_dialog = lambda: None
+    app.batch_operation = 'move'
+    app.event_queue = queue.Queue()
+    app.event_queue.put(ev.Scanned(900, {'.pdf': 3, '.cr3': 1}, unread_folders=2))
+    app.event_queue.put(ev.Finished({'wrote': 200, 'cancelled': 5}, True, 1.0, {'unreadable': 1}))
+
+    app._pump_batch_events()
+
+    text = app._summary_text()
+    assert 'Sorted by date: 199' in text
+    assert 'Damaged (in the unreadable folder): 1' in text
+    assert 'Not processed: 700' in text
+    assert '4 files (.pdf 3, .cr3 1)' in text
+    assert 'could not be opened: 2' in text
+    assert 'before you erase it' in text
+
+
+def test_a_new_run_closes_the_old_summary(app, root, tmp_path, monkeypatch):
+    monkeypatch.setattr(app, 'config_path', str(tmp_path / 'config.json'))
+    monkeypatch.setattr(app.controller, 'organize_batch', lambda *args, **kwargs: None)
+    app.source_var.set(str(tmp_path))
+    app.dest_var.set(str(tmp_path))
+    app._on_batch_finished(ev.Finished({}, False, 0.0))
+    old = app.summary_win
+
+    app.dry_run_var.set(True)
+    app.start_organize()
+
+    assert not old.winfo_exists()
+    assert app.batch_dry_run and str(app.dry_run_cb['state']) == 'disabled'

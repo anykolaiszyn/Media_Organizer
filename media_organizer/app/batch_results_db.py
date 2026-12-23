@@ -1,9 +1,12 @@
 import sqlite3
 import tempfile
 import os
-import json
 
 class BatchResultsDB:
+    # Problems first, or they hide somewhere in hundreds of pages.
+    _SELECT = ("SELECT filename, action, status, destination, error FROM results "
+               "ORDER BY (error IS NULL OR error = '' OR status = 'cancelled'), id")
+
     def __init__(self, db_path=None):
         if db_path is None:
             temp_dir = tempfile.gettempdir()
@@ -23,29 +26,28 @@ class BatchResultsDB:
                 filename TEXT,
                 action TEXT,
                 status TEXT,
-                metadata TEXT,
+                destination TEXT,
                 error TEXT
             )
         """)
         self.conn.commit()
 
-    def insert_result(self, filename, action, status, metadata, error=None):
+    def insert_result(self, filename, action, status, destination, error=None):
         c = self.conn.cursor()
         c.execute(
-            "INSERT INTO results (filename, action, status, metadata, error) VALUES (?, ?, ?, ?, ?)",
-            (filename, action, status, json.dumps(metadata), error)
+            "INSERT INTO results (filename, action, status, destination, error) VALUES (?, ?, ?, ?, ?)",
+            (filename, action, status, destination, error)
         )
         self.conn.commit()
 
     def fetch_results(self, limit=100, offset=0):
         c = self.conn.cursor()
-        c.execute("SELECT filename, action, status, metadata, error FROM results LIMIT ? OFFSET ?", (limit, offset))
+        c.execute(self._SELECT + " LIMIT ? OFFSET ?", (limit, offset))
         return c.fetchall()
 
-    def export_rows(self, problems_only=False):
-        """(filename, action, status, error) for every result, or only those with an error."""
-        where = " WHERE status = 'error' OR error <> ''" if problems_only else ""
-        return self.conn.execute("SELECT filename, action, status, error FROM results" + where).fetchall()
+    def export_rows(self):
+        """(filename, action, status, destination, error) for every result."""
+        return self.conn.execute(self._SELECT).fetchall()
 
     def count_results(self):
         c = self.conn.cursor()

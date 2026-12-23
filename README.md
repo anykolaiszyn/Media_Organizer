@@ -35,17 +35,18 @@ below.
    folder where the sorted `YYYY/MM` structure should be built.
 4. Choose **Move** (files leave the source folder) or **Copy** (source
    folder is left untouched).
-5. Optional: use **Dry Run** first — it shows you exactly what *would*
-   happen without moving or copying a single file. Good for a first look at
+5. Optional: use **Dry Run** first — it lists where every file *would* go,
+   without moving or copying a single one. Good for a first look at
    a folder you've never organized before.
 6. Click **Organize**. A progress bar and estimated time remaining appear
    for large batches; click **Cancel** at any time to stop.
    The line at the bottom shows live disk activity, so you can tell a large
    video from a stall. If you close the window mid-run, it finishes the files
    in progress and then closes by itself.
-7. When it finishes, a summary dialog reports how many files were sorted,
-   how many were skipped as duplicates, and whether anything had a problem
-   — with a detailed, exportable list if you want to dig in.
+7. When it finishes, a summary dialog reports how many files were sorted by
+   date, how many had no date, how many were skipped as duplicates, and
+   whether anything had a problem — with a detailed, exportable list of where
+   each file went.
 
 **Where things end up if a file has no usable date:** a file with no date
 metadata at all goes into a `no_metadata` folder instead of being guessed at
@@ -56,7 +57,9 @@ nothing ever just disappears.
 
 **Files that stay in the source folder:** if reading a file fails for a
 temporary reason (a time-out, for example), it is left where it is and listed
-in the summary. Run the app again to pick it up.
+in the summary. Run the app again to pick it up. Files the app doesn't sort
+(PDFs, for example) also stay, and so do folders Windows won't let it open. The
+summary counts both, so check it before you erase the source folder.
 
 **Why some files land in `no_metadata`:** most cameras and phones save the
 date a photo was taken directly inside the file. Screenshots, and photos

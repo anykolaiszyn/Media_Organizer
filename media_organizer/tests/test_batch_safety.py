@@ -18,7 +18,7 @@ def test_batch_never_exceeds_the_worker_limit(monkeypatch, tmp_path):
     # scan_media_files`, so patching the scanner module would miss.
     monkeypatch.setattr(
         "media_organizer.app.ui_controller.scan_media_files",
-        lambda src, formats=None, cancel_flag=None: [str(f) for f in files],
+        lambda src, formats=None, cancel_flag=None, report=None: [str(f) for f in files],
     )
     monkeypatch.setattr(
         "media_organizer.app.ui_controller.extract_metadata_batch",
@@ -30,7 +30,7 @@ def test_batch_never_exceeds_the_worker_limit(monkeypatch, tmp_path):
     lock = threading.Lock()
 
     def tracked_organize(files, dest, metadata_by_path, operation, dry_run=False,
-                         tag_order=None, use_earliest=False):
+                         tag_order=None, use_earliest=False, planned=None):
         nonlocal active, max_active
         with lock:
             active += 1
@@ -38,7 +38,7 @@ def test_batch_never_exceeds_the_worker_limit(monkeypatch, tmp_path):
         time.sleep(0.05)
         with lock:
             active -= 1
-        return [(str(files[0]), Placement.WROTE)]
+        return [(str(files[0]), Placement.WROTE, 'lib/2020/01/a.jpg')]
 
     monkeypatch.setattr("media_organizer.app.ui_controller.organize_files", tracked_organize)
 

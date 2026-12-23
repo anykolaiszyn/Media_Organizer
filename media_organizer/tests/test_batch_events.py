@@ -29,7 +29,7 @@ def batch(monkeypatch, tmp_path):
 
         monkeypatch.setattr(
             'media_organizer.app.ui_controller.scan_media_files',
-            lambda src, formats=None, cancel_flag=None: paths,
+            lambda src, formats=None, cancel_flag=None, report=None: paths,
         )
         monkeypatch.setattr(
             'media_organizer.app.ui_controller.extract_metadata_batch',
@@ -38,11 +38,11 @@ def batch(monkeypatch, tmp_path):
         by_path = dict(zip(paths, outcomes))
 
         def fake_organize(files, dest_, metadata_by_path, operation, dry_run=False, tag_order=None,
-                          use_earliest=False):
+                          use_earliest=False, planned=None):
             outcome = by_path[str(files[0])]
             if outcome == 'raise':
                 raise OSError("disk on fire")
-            return [(str(files[0]), outcome)]
+            return [(str(files[0]), outcome, 'lib/2020/01/a.jpg')]
 
         monkeypatch.setattr(
             'media_organizer.app.ui_controller.organize_files', fake_organize)
@@ -139,10 +139,10 @@ def test_cancel_reports_cancelled_and_short_circuits_remaining_files(batch, monk
     seen = itertools.count()
 
     def cancelling_organize(files, dest_, metadata_by_path, operation, dry_run=False,
-                            tag_order=None, use_earliest=False):
+                            tag_order=None, use_earliest=False, planned=None):
         if next(seen) >= 2:
             controller.cancel()
-        return [(str(files[0]), Placement.WROTE)]
+        return [(str(files[0]), Placement.WROTE, 'lib/2020/01/a.jpg')]
 
     monkeypatch.setattr(
         'media_organizer.app.ui_controller.organize_files', cancelling_organize)
@@ -198,10 +198,10 @@ def test_cancel_counts_every_actually_cancelled_file(batch, monkeypatch):
     release = threading.Event()
 
     def blocking_organize(files, dest_, metadata_by_path, operation, dry_run=False,
-                          tag_order=None, use_earliest=False):
+                          tag_order=None, use_earliest=False, planned=None):
         entered.wait(timeout=5)
         assert release.wait(timeout=5), "test never released blocked workers"
-        return [(str(files[0]), Placement.WROTE)]
+        return [(str(files[0]), Placement.WROTE, 'lib/2020/01/a.jpg')]
 
     monkeypatch.setattr(
         'media_organizer.app.ui_controller.organize_files', blocking_organize)
@@ -296,11 +296,11 @@ def test_cancel_during_organize_stops_before_the_next_chunks_extraction(batch, m
         return {p: {} for p in paths}
 
     def organize_and_cancel_partway(files, dest_, metadata_by_path, operation, dry_run=False,
-                                    tag_order=None, use_earliest=False):
+                                    tag_order=None, use_earliest=False, planned=None):
         organize_calls.append(files[0])
         if len(organize_calls) == 3:  # partway through chunk 1's 5 files
             controller.cancel()
-        return [(str(files[0]), Placement.WROTE)]
+        return [(str(files[0]), Placement.WROTE, 'lib/2020/01/a.jpg')]
 
     monkeypatch.setattr(
         'media_organizer.app.ui_controller.extract_metadata_batch', spying_extract)

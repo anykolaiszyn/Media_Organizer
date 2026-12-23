@@ -56,8 +56,8 @@ def test_organize_files_is_idempotent_across_runs(tmp_path):
 
     month = dest / '2022' / '01'
     assert [p.name for p in month.iterdir()] == ['a.jpg']
-    assert [outcome for _, outcome in first] == [Placement.WROTE]
-    assert [outcome for _, outcome in second] == [Placement.SKIPPED_IDENTICAL]
+    assert [outcome for _, outcome, _ in first] == [Placement.WROTE]
+    assert [outcome for _, outcome, _ in second] == [Placement.SKIPPED_IDENTICAL]
 
 
 def test_organize_files_keeps_distinct_files_sharing_a_name(tmp_path):
@@ -120,7 +120,7 @@ def test_organize_files_files_a_damaged_file_under_unreadable(tmp_path):
 
     results = organize_files([str(f1)], tmp_path / 'lib', metadata, operation='move')
 
-    assert results == [(str(f1), Placement.WROTE)]
+    assert results == [(str(f1), Placement.WROTE, str(tmp_path / 'lib' / 'unreadable' / 'a.jpg'))]
     assert (tmp_path / 'lib' / 'unreadable' / 'a.jpg').exists()
     assert not f1.exists()
 
@@ -193,3 +193,39 @@ def test_a_failed_placement_reports_the_real_reason(tmp_path, monkeypatch):
     controller.batch_db.close()
     assert row[2] == 'error' and 'No space left' in row[4]
     assert any('No space left' in e.text for e in events if isinstance(e, LogLine))
+
+
+def test_batch_reports_destinations_and_special_folders(tmp_path):
+    from media_organizer.app.batch_events import Finished
+    from media_organizer.app.ui_controller import MediaOrganizerController
+    src, lib = tmp_path / 'src', tmp_path / 'lib'
+    src.mkdir()
+    (src / 'zeros.jpg').write_bytes(b'\x00' * 4096)
+    (src / 'undated.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg"/>')
+
+    events = []
+    controller = MediaOrganizerController()
+    controller.organize_batch(str(src), str(lib), 'copy', True, None, False, emit=events.append)
+    rows = controller.batch_db.export_rows()
+    controller.batch_db.close()
+
+    assert {r[3] for r in rows} == {str(lib / 'unreadable' / 'zeros.jpg'), str(lib / 'no_metadata' / 'undated.svg')}
+    [finished] = [e for e in events if isinstance(e, Finished)]
+    assert finished.special == {'unreadable': 1, 'no_metadata': 1}
+
+
+def test_dry_run_predicts_duplicates_and_renames_within_the_source(tmp_path):
+    from media_organizer.app.organizer import Placement as P
+    paths = []
+    for folder, data in (('1', b'same'), ('2', b'same'), ('3', b'other')):
+        p = tmp_path / folder / 'a.jpg'
+        p.parent.mkdir()
+        p.write_bytes(data)
+        paths.append(str(p))
+    metadata = {p: {'EXIF:CreateDate': '2022:01:02'} for p in paths}
+
+    dry = organize_files(paths, tmp_path / 'lib', metadata, 'copy', dry_run=True, planned={})
+    real = organize_files(paths, tmp_path / 'lib', metadata, 'copy')
+
+    assert dry == real
+    assert [r[1] for r in dry] == [P.WROTE, P.SKIPPED_IDENTICAL, P.RENAMED]

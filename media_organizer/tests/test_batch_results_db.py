@@ -10,7 +10,7 @@ def test_batch_results_db_temp_location():
         temp_dir = tempfile.gettempdir()
         assert db.db_path.startswith(temp_dir), f"DB path {db.db_path} not in temp dir {temp_dir}"
         # Insert and fetch a result
-        db.insert_result('file1.jpg', 'copy', 'done', {'meta': 1}, error=None)
+        db.insert_result('file1.jpg', 'copy', 'done', None, error=None)
         results = db.fetch_results()
         assert len(results) == 1
         assert results[0][0] == 'file1.jpg'
@@ -36,7 +36,7 @@ def test_count_results_matches_what_was_inserted(tmp_path):
     assert db.count_results() == 0
 
     for i in range(7):
-        db.insert_result(f'file{i}.jpg', 'copy', 'done', {})
+        db.insert_result(f'file{i}.jpg', 'copy', 'done', None)
 
     assert db.count_results() == 7
     db.close()

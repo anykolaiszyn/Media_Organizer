@@ -6,16 +6,17 @@ import threading
 import time
 import queue
 import traceback
-from media_organizer.app.ui_controller import MediaOrganizerController
+from media_organizer.app.ui_controller import MediaOrganizerController, describe_left_behind
 from media_organizer.app.exiftool_check import check_exiftool
 from media_organizer.app.config import IMAGE_FORMATS, VIDEO_FORMATS, DEFAULT_DATE_TAGS
 from media_organizer.app.logger import logger
+from media_organizer.app.organizer import SPECIAL_FOLDERS
 from media_organizer.app import batch_events as ev
 from media_organizer.app.utils import check_source_dest_overlap, process_io_bytes, write_csv_safe
 import json
 from typing import Optional
 
-APP_VERSION = "1.0.3"
+APP_VERSION = "1.0.4"
 
 # --- UI Setup ---
 class MediaOrganizerApp:
@@ -134,6 +135,11 @@ class MediaOrganizerApp:
         self.tag_vars = [tk.StringVar(value=tag) for tag in DEFAULT_DATE_TAGS]
         self.is_processing = False
         self.batch_cancelled = False
+        self.batch_dry_run = False
+        self.batch_operation = 'copy'
+        self.left_behind = {}
+        self.unread_folders = 0
+        self.summary_win = None
         self.closing = False
         self._start_status()
 
@@ -436,11 +442,17 @@ class MediaOrganizerApp:
         self.current_file_var.set("")
         self.is_processing = True
         self.batch_cancelled = False
+        # The controls stay clickable, so the summary must not read them later.
+        self.batch_dry_run, self.batch_operation = dry_run, operation
+        self.left_behind, self.unread_folders = {}, 0
+        if self.summary_win is not None:
+            self.summary_win.destroy()  # it pages through the results DB this run clears
+            self.summary_win = None
         self.organize_btn.config(state='disabled')
         # Quick Scan shares the controller's cancel flag; closing it would cancel this batch.
         self.preview_btn.config(state='disabled')
+        self.dry_run_cb.config(state='disabled')
         self.cancel_btn.config(state='normal')
-        self.summary = {'organized': 0, 'skipped': 0, 'errors': 0, 'cancelled': 0}
         self.event_queue = queue.Queue()
         self._start_status()
 
@@ -475,6 +487,8 @@ class MediaOrganizerApp:
                 if isinstance(event, ev.Scanned):
                     self.progress_var.set(0)
                     self.files_total = event.total
+                    self.left_behind = event.left_behind
+                    self.unread_folders = event.unread_folders
                     self._append_log(f"Found {event.total} media files.")
                 elif isinstance(event, ev.ExtractionProgress):
                     self.files_extracted = event.files_done
@@ -551,16 +565,20 @@ class MediaOrganizerApp:
             self.root.destroy()
             return
         counts = finished.counts
+        placed = counts.get('wrote', 0) + counts.get('renamed', 0)
+        skipped, errors = counts.get('skipped_identical', 0), counts.get('error', 0)
         self.summary = {
-            'organized': counts.get('wrote', 0) + counts.get('renamed', 0),
-            'skipped': counts.get('skipped_identical', 0),
-            'errors': counts.get('error', 0),
-            'cancelled': counts.get('cancelled', 0),
+            'dated': placed - sum(finished.special.values()),
+            **{folder: finished.special.get(folder, 0) for folder in SPECIAL_FOLDERS},
+            'skipped': skipped,
+            'errors': errors,
+            'not_processed': max(0, (self.files_total or 0) - placed - skipped - errors),
         }
         self.batch_cancelled = finished.cancelled
         self.is_processing = False
         self.organize_btn.config(state='normal')
         self.preview_btn.config(state='normal')
+        self.dry_run_cb.config(state='normal')
         self.cancel_btn.config(state='disabled')
         self.current_file_var.set("")
         self.eta_var.set("")
@@ -581,19 +599,51 @@ class MediaOrganizerApp:
         self._append_log("Cancelling... files already being moved or copied will finish first.")
         self.batch_cancelled = True
 
+    def _summary_text(self):
+        s = self.summary
+        lines = []
+        if self.batch_cancelled:
+            lines.append("Cancelled before it finished.")
+        if self.batch_dry_run:
+            lines.append("Dry run: no files were changed. A real run would give:")
+        lines.append(f"Sorted by date: {s['dated']}")
+        for folder, meaning in (('no_metadata', 'No date found'), ('unsorted', 'Date not understood'),
+                                ('unreadable', 'Damaged')):
+            if s[folder]:
+                lines.append(f"{meaning} (in the {folder} folder): {s[folder]}")
+        lines.append(f"Already in the destination, skipped: {s['skipped']}")
+        lines.append(f"Errors: {s['errors']}")
+        if self.batch_cancelled:
+            # Cancelled while still looking for files: the total is only what was found so far.
+            nothing_done = not any(n for key, n in s.items() if key != 'not_processed')
+            lines.append(f"Not processed: {'everything' if nothing_done else s['not_processed']}. "
+                         "Run it again to continue; finished files are not duplicated.")
+        if self.left_behind:
+            lines.append("Not sorted (type not supported or not selected): "
+                         + describe_left_behind(self.left_behind))
+        if self.unread_folders:
+            lines.append(f"Folders that could not be opened: {self.unread_folders} (see the log)")
+        if self.batch_operation == 'move' and not self.batch_dry_run and (
+                self.left_behind or self.unread_folders or s['errors']):
+            lines.append("Check what is still in the source folder before you erase it.")
+        return '\n'.join(lines)
+
+    def _result_line(self, filename, action, status, destination, error):
+        verb = {'move': 'moved', 'copy': 'copied'}[action]
+        if self.batch_dry_run:
+            verb = f"would be {verb}"
+        text = {'wrote': verb, 'renamed': f"{verb} under a new name", 'cancelled': 'not processed',
+                'skipped_identical': 'already there, skipped', 'error': f"ERROR: {error}"}[status]
+        if error and status in ('wrote', 'renamed', 'skipped_identical'):
+            text += f" | DAMAGED: {error}"
+        return f"{filename} -> {destination} | {text}" if destination else f"{filename} | {text}"
+
     def show_summary_dialog(self):
         """Paginated results of the last batch, real or dry run, with CSV export."""
         from tkinter import Toplevel, Label, Button
-        dry_run = self.dry_run_var.get()
-        msg = (f"Files organized: {self.summary['organized']}\n"
-               f"Files skipped: {self.summary['skipped']}\n"
-               f"Errors: {self.summary['errors']}\n"
-               f"Cancelled: {self.summary['cancelled']}")
-        if dry_run:
-            msg = "Dry run: no files were changed. A real run would give:\n" + msg
-        if self.batch_cancelled:
-            msg = "Batch cancelled by user!\n" + msg
-        win = Toplevel(self.root)
+        dry_run = self.batch_dry_run
+        msg = self._summary_text()
+        win = self.summary_win = Toplevel(self.root)
         win.title("Dry Run Preview (Simulated Actions)" if dry_run else "Summary")
         Label(win, text=msg, anchor='w', justify='left', fg='red' if self.batch_cancelled else 'black').pack(padx=10, pady=5, anchor='w')
 
@@ -608,19 +658,15 @@ class MediaOrganizerApp:
             st.config(state='normal')
             st.delete('1.0', 'end')
             if db is not None:
-                for filename, action, status, _, error in db.fetch_results(
-                        limit=page_size, offset=page_var.get() * page_size):
-                    line = f"{filename} | {action} | {status}"
-                    if error:
-                        line += f" | ERROR: {error}"
-                    st.insert('end', line + '\n')
+                for row in db.fetch_results(limit=page_size, offset=page_var.get() * page_size):
+                    st.insert('end', self._result_line(*row) + '\n')
             st.config(state='disabled')
             page_label.config(text=f"Page {page_var.get()+1} of {total_pages}")
             prev_btn.config(state='normal' if page_var.get() > 0 else 'disabled')
             next_btn.config(state='normal' if page_var.get() < total_pages - 1 else 'disabled')
 
         st = scrolledtext.ScrolledText(win, width=110, height=18)
-        st.pack(padx=10, pady=5)
+        st.pack(padx=10, pady=5, fill='both', expand=True)
 
         nav_frame = tk.Frame(win)
         nav_frame.pack(pady=2)
@@ -633,8 +679,7 @@ class MediaOrganizerApp:
         page_label.pack(side='left', padx=2)
         next_btn.pack(side='left', padx=2)
 
-        # A dry run exports the whole plan; a real run only what needs attention.
-        export_label = "Export Results" if dry_run else "Export Errors/Warnings"
+        export_label = "Export Results"
 
         def export():
             file_path = filedialog.asksaveasfilename(
@@ -647,8 +692,8 @@ class MediaOrganizerApp:
             try:
                 write_csv_safe(
                     file_path,
-                    ['filename', 'action', 'status', 'error'],
-                    db.export_rows(problems_only=not dry_run) if db is not None else [],
+                    ['filename', 'action', 'status', 'destination', 'error'],
+                    db.export_rows() if db is not None else [],
                 )
                 messagebox.showinfo("Export Complete", f"Results exported to:\n{file_path}")
             except Exception as e:

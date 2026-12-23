@@ -1,18 +1,18 @@
 from media_organizer.app.batch_results_db import BatchResultsDB
 
 
-def test_export_rows_can_be_limited_to_problems(tmp_path):
+def test_results_list_problems_first(tmp_path):
     db = BatchResultsDB(str(tmp_path / 'results.sqlite3'))
     try:
-        db.insert_result('fine.jpg', 'copy', 'wrote', {})
-        db.insert_result('failed.jpg', 'copy', 'error', {}, error='Disk full')
+        db.insert_result('fine.jpg', 'copy', 'wrote', 'lib/fine.jpg')
+        db.insert_result('failed.jpg', 'copy', 'error', None, error='Disk full')
         # Filed under unreadable/: placed, but the reason must still be exported.
-        db.insert_result('zeros.jpg', 'move', 'wrote', {}, error='binary zeros')
+        db.insert_result('zeros.jpg', 'move', 'wrote', 'lib/zeros.jpg', error='binary zeros')
 
-        assert len(db.export_rows()) == 3
-        assert db.export_rows(problems_only=True) == [
-            ('failed.jpg', 'copy', 'error', 'Disk full'),
-            ('zeros.jpg', 'move', 'wrote', 'binary zeros'),
+        assert db.export_rows() == db.fetch_results() == [
+            ('failed.jpg', 'copy', 'error', None, 'Disk full'),
+            ('zeros.jpg', 'move', 'wrote', 'lib/zeros.jpg', 'binary zeros'),
+            ('fine.jpg', 'copy', 'wrote', 'lib/fine.jpg', None),
         ]
     finally:
         db.close()

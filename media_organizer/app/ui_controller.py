@@ -3,8 +3,9 @@ import time
 import atexit
 import os
 from collections import Counter
-from .scanner import scan_media_files
-from .organizer import organize_files
+from pathlib import Path
+from .scanner import ScanReport, scan_media_files
+from .organizer import SPECIAL_FOLDERS, Placement, organize_files
 from .metadata_extractor import extract_metadata_batch
 from .logger import logger
 from .batch_results_db import BatchResultsDB
@@ -14,6 +15,15 @@ from .batch_events import (
     ScanProgress, ScanFound, ScanFinished, ExtractionProgress,
 )
 from concurrent.futures import ThreadPoolExecutor, as_completed
+
+def describe_left_behind(left_behind):
+    """{'.pdf': 3, '.cr3': 1} -> '4 files (.pdf 3, .cr3 1)', most common first."""
+    kinds = Counter(left_behind).most_common()
+    listed = ', '.join(f"{ext} {n}" for ext, n in kinds[:8])
+    more = f", {len(kinds) - 8} more types" if len(kinds) > 8 else ''
+    total = sum(left_behind.values())
+    return f"{total} file{'s' if total != 1 else ''} ({listed}{more})"
+
 
 class MediaOrganizerController:
     def __init__(self):
@@ -66,9 +76,14 @@ class MediaOrganizerController:
         else:
             self.batch_db = BatchResultsDB()
 
-        files = scan_media_files(source, formats=formats, cancel_flag=lambda: self.cancel_flag)
+        report = ScanReport()
+        files = scan_media_files(source, formats=formats, cancel_flag=lambda: self.cancel_flag, report=report)
         total = len(files)
-        emit(Scanned(total))
+        emit(Scanned(total, dict(report.left_behind), len(report.unread_folders)))
+        for error in report.unread_folders:
+            emit(LogLine(f"ERROR: folder could not be opened, its files were not sorted: {error}"))
+        if report.left_behind:
+            emit(LogLine(f"Not sorted (type not supported or not selected): {describe_left_behind(report.left_behind)}"))
 
         max_workers = self._resolve_max_workers(max_workers)
         emit(LogLine(f"Using up to {max_workers} concurrent workers for batch processing."))
@@ -80,6 +95,8 @@ class MediaOrganizerController:
         chunks = [files[i:i + chunk_size] for i in range(0, len(files), chunk_size)]
 
         counts = Counter()
+        special = Counter()
+        planned = {}  # names a dry run has given out
         completed = 0
         start_time = time.time()
 
@@ -88,13 +105,14 @@ class MediaOrganizerController:
                 if self.batch_db is not None:
                     with self._lock:
                         self.batch_db.insert_result(
-                            file_path, operation, 'cancelled', {}, error='Batch cancelled')
+                            file_path, operation, 'cancelled', None, error='Batch cancelled')
                 return 'cancelled', file_path, None, None
 
             emit(FileStarted(file_path))
             metadata = metadata_by_path.get(file_path, {})
             error = None
             outcome = None
+            destination = None
             if 'error' in metadata and metadata.get('type') != 'unreadable':
                 status = 'error'
                 error = metadata['error']
@@ -107,10 +125,15 @@ class MediaOrganizerController:
                 try:
                     results = organize_files(
                         [file_path], dest, metadata_by_path, operation, dry_run=dry_run,
-                        tag_order=tag_order, use_earliest=use_earliest)
+                        tag_order=tag_order, use_earliest=use_earliest, planned=planned)
                     if results:
-                        outcome = results[0][1].value
+                        _, placement, destination = results[0]
+                        outcome = placement.value
                         status = outcome
+                        folder = Path(destination).parent.name
+                        if folder in SPECIAL_FOLDERS and placement is not Placement.SKIPPED_IDENTICAL:
+                            with self._lock:
+                                special[folder] += 1
                     else:
                         status = 'error'
                         error = 'File was not placed'
@@ -126,7 +149,7 @@ class MediaOrganizerController:
                 # threads; concurrent access without this lock raises
                 # sqlite3.InterfaceError ("bad parameter or other API misuse").
                 with self._lock:
-                    self.batch_db.insert_result(file_path, operation, status, {}, error=error)
+                    self.batch_db.insert_result(file_path, operation, status, destination, error=error)
             return status, file_path, outcome, error
 
         files_extracted = 0
@@ -165,7 +188,7 @@ class MediaOrganizerController:
 
         if self.cancel_flag:
             emit(LogLine("Operation cancelled by user."))
-        emit(Finished(dict(counts), self.cancel_flag, time.time() - start_time))
+        emit(Finished(dict(counts), self.cancel_flag, time.time() - start_time, dict(special)))
 
     def cancel(self):
         self.cancel_flag = True
